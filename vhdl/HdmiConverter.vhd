@@ -38,6 +38,9 @@ entity HdmiConverter is
         r          : in  std_logic_vector(7 downto 0);   -- red channel
         g          : in  std_logic_vector(7 downto 0);   -- green channel
         b          : in  std_logic_vector(7 downto 0);   -- blue channel
+        -- Audio inputs: current unsigned 8 bit sample of each channel
+        audio_l    : in  std_logic_vector(7 downto 0);
+        audio_r    : in  std_logic_vector(7 downto 0);
 		  
         -- Pixel position outputs (for caller to generate video signals)
         h_out      : out std_logic_vector(9 downto 0);   -- horizontal pixel index
@@ -60,6 +63,8 @@ architecture Behavioral of HdmiConverter is
     ---------------------------------------------------------------------------
     constant H_TOTAL   : integer := 858;
     constant V_TOTAL   : integer := 525;
+    constant H_DISPLAY_I : integer := 720;
+    constant V_DISPLAY_I : integer := 480;
 
     ---------------------------------------------------------------------------
     -- PLL / clock signals
@@ -93,6 +98,24 @@ architecture Behavioral of HdmiConverter is
     signal rd_d0   : integer range -32 to 32;
     signal rd_d1   : integer range -32 to 32;
     signal rd_d2   : integer range -32 to 32;
+
+    ---------------------------------------------------------------------------
+    -- Audio / data island state
+    ---------------------------------------------------------------------------
+    type byte_arr is array (natural range <>) of std_logic_vector(7 downto 0);
+    type par_arr  is array (0 to 3) of std_logic_vector(7 downto 0);
+    type sub_arr  is array (0 to 3) of std_logic_vector(55 downto 0);
+
+    signal aud_a1, aud_a2 : std_logic_vector(15 downto 0) := (others => '0');  -- input sync
+    signal aud_s          : std_logic_vector(15 downto 0) := (others => '0');  -- stable sample (R & L)
+    signal aud_acc        : integer range 0 to 374;         -- samples-per-line accumulator
+    signal aud_fc         : integer range 0 to 191;         -- IEC 60958 frame counter
+
+    -- packet slot 0: audio sample packet; slot 1: ACR / InfoFrames / null
+    signal hdr0, hdr1     : std_logic_vector(23 downto 0);
+    signal sub0, sub1     : sub_arr;
+    signal par_h          : std_logic_vector(7 downto 0);
+    signal par_s          : par_arr;
 
     ---------------------------------------------------------------------------
     -- TMDS helper functions (DVI 1.0 / HDMI 1.4 spec, Section 3.3)
@@ -182,6 +205,136 @@ architecture Behavioral of HdmiConverter is
         end if;
     end function;
 
+    ---------------------------------------------------------------------------
+    -- HDMI data island helpers (HDMI 1.4 spec, sections 5.2 - 5.4)
+    ---------------------------------------------------------------------------
+
+    -- TERC4 coding of a 4 bit value.
+    function terc4(d : std_logic_vector(3 downto 0)) return std_logic_vector is
+    begin
+        case d is
+            when "0000" => return "1010011100";
+            when "0001" => return "1001100011";
+            when "0010" => return "1011100100";
+            when "0011" => return "1011100010";
+            when "0100" => return "0101110001";
+            when "0101" => return "0100011110";
+            when "0110" => return "0110001110";
+            when "0111" => return "0100111100";
+            when "1000" => return "1011001100";
+            when "1001" => return "0100111001";
+            when "1010" => return "0110011100";
+            when "1011" => return "1011000110";
+            when "1100" => return "1010001110";
+            when "1101" => return "1001110001";
+            when "1110" => return "0101100011";
+            when others => return "1011000011";
+        end case;
+    end function;
+
+    -- One step of the BCH(,8) parity generator (x^8 + x^2 + x + 1).
+    function ecc_step(e : std_logic_vector(7 downto 0); b : std_logic)
+            return std_logic_vector is
+        variable r : std_logic_vector(7 downto 0);
+    begin
+        r := '0' & e(7 downto 1);
+        if (e(0) xor b) = '1' then
+            r := r xor "10000011";
+        end if;
+        return r;
+    end function;
+
+    function xor_red(d : std_logic_vector) return std_logic is
+        variable x : std_logic := '0';
+    begin
+        for i in d'range loop x := x xor d(i); end loop;
+        return x;
+    end function;
+
+    -- IEC 60958 channel status bit for the given frame index:
+    -- consumer, LPCM, no copyright, channel 1/2, 48 kHz.
+    function chan_bit(idx : integer; right : boolean) return std_logic is
+    begin
+        if idx = 2 or idx = 25 then return '1'; end if;
+        if (not right and idx = 20) or (right and idx = 21) then return '1'; end if;
+        return '0';
+    end function;
+
+    -- Audio sample subpacket for one stereo sample (unsigned 8 bit input,
+    -- sent as the upper bits of a signed 24 bit word).
+    function sample_sub(l : std_logic_vector(7 downto 0);
+                        r : std_logic_vector(7 downto 0);
+                        idx : integer) return std_logic_vector is
+        variable l24, r24 : std_logic_vector(23 downto 0);
+        variable csl, csr, pl, pr : std_logic;
+    begin
+        l24 := (not l(7)) & l(6 downto 0) & x"0000";
+        r24 := (not r(7)) & r(6 downto 0) & x"0000";
+        csl := chan_bit(idx, false);
+        csr := chan_bit(idx, true);
+        pl  := xor_red(l24) xor csl;
+        pr  := xor_red(r24) xor csr;
+        return pr & csr & '0' & '0' & pl & csl & '0' & '0' & r24 & l24;
+    end function;
+
+    -- Fill in the InfoFrame checksum (PB0).
+    function with_csum(hb0, hb1, hb2 : std_logic_vector(7 downto 0);
+                       pb : byte_arr(0 to 27)) return byte_arr is
+        variable r : byte_arr(0 to 27) := pb;
+        variable sum : unsigned(7 downto 0);
+    begin
+        sum := unsigned(hb0) + unsigned(hb1) + unsigned(hb2);
+        for i in 1 to 27 loop sum := sum + unsigned(pb(i)); end loop;
+        r(0) := std_logic_vector(to_unsigned(0, 8) - sum);
+        return r;
+    end function;
+
+    -- Pack 7 packet bytes into subpacket i.
+    function pack_sub(pb : byte_arr(0 to 27); i : integer)
+            return std_logic_vector is
+        variable r : std_logic_vector(55 downto 0);
+    begin
+        for k in 0 to 6 loop
+            r(8*k+7 downto 8*k) := pb(7*i+k);
+        end loop;
+        return r;
+    end function;
+
+    function pack_all(pb : byte_arr(0 to 27)) return sub_arr is
+        variable r : sub_arr;
+    begin
+        for i in 0 to 3 loop r(i) := pack_sub(pb, i); end loop;
+        return r;
+    end function;
+
+    -- Audio clock regeneration: 48 kHz audio from a 27 MHz pixel clock.
+    --   N = 6144, CTS = 27000 (128 * fs = 27 MHz * N / CTS)
+    constant ACR_N   : std_logic_vector(19 downto 0) := x"01800";
+    constant ACR_CTS : std_logic_vector(19 downto 0) := x"06978";
+    constant ACR_SUB : std_logic_vector(55 downto 0) :=
+        ACR_N(7 downto 0) & ACR_N(15 downto 8) & "0000" & ACR_N(19 downto 16)
+        & ACR_CTS(7 downto 0) & ACR_CTS(15 downto 8) & "0000" & ACR_CTS(19 downto 16)
+        & x"00";
+
+    -- AVI InfoFrame: RGB, 4:3, VIC 2 (720x480p)
+    constant AVI_PB : byte_arr(0 to 27) := with_csum(x"82", x"02", x"0D",
+        (1 => x"00", 2 => x"18", 3 => x"00", 4 => x"02", others => x"00"));
+    -- Audio InfoFrame: 2 channels, other values from stream header
+    constant AIF_PB : byte_arr(0 to 27) := with_csum(x"84", x"01", x"0A",
+        (1 => x"01", others => x"00"));
+    constant AVI_SUB : sub_arr := pack_all(AVI_PB);
+    constant AIF_SUB : sub_arr := pack_all(AIF_PB);
+
+    -- Data island timing (positions within the 858 pixel line)
+    --   724..731 preamble, 732..733 leading guard,
+    --   734..797 two packets, 798..799 trailing guard
+    --   848..855 video preamble, 856..857 video guard
+    constant DI_PRE  : integer := H_DISPLAY_I + 4;
+    constant DI_DATA : integer := H_DISPLAY_I + 14;
+    constant DI_END  : integer := H_DISPLAY_I + 14 + 64;
+    constant VP_START: integer := H_TOTAL - 10;
+    constant VG_START: integer := H_TOTAL - 2;
+
 begin
 
     reset <= not reset_n;
@@ -243,8 +396,28 @@ begin
         variable code_d0  : std_logic_vector(9 downto 0);
         variable code_d1  : std_logic_vector(9 downto 0);
         variable code_d2  : std_logic_vector(9 downto 0);
+        variable ip       : integer range 0 to 63;
+        variable pc       : integer range 0 to 31;
+        variable cur_hdr  : std_logic_vector(23 downto 0);
+        variable cur_sub  : sub_arr;
+        variable hbit     : std_logic;
+        variable bit_e    : std_logic_vector(3 downto 0);
+        variable bit_o    : std_logic_vector(3 downto 0);
+        variable vid_next : boolean;
+        variable ns       : integer range 1 to 2;
+        variable acc_n    : integer range 0 to 1023;
+        variable pres     : std_logic_vector(3 downto 0);
+        variable bflags   : std_logic_vector(3 downto 0);
+        variable sl, sr   : std_logic_vector(7 downto 0);
     begin
         if rising_edge(clk_ser) then
+            -- Synchronise audio input; only accept values stable for 2 clocks.
+            aud_a1 <= audio_r & audio_l;
+            aud_a2 <= aud_a1;
+            if aud_a1 = aud_a2 then
+                aud_s <= aud_a2;
+            end if;
+
             if reset = '1' or pll_lock = '0' then
                 -- Hold everything in reset; start with ser_cnt=9 so the first
                 -- active cycle immediately executes the load path.
@@ -258,6 +431,14 @@ begin
                 rd_d0   <= 0;
                 rd_d1   <= 0;
                 rd_d2   <= 0;
+                aud_acc <= 0;
+                aud_fc  <= 0;
+                hdr0    <= (others => '0');
+                hdr1    <= (others => '0');
+                sub0    <= (others => (others => '0'));
+                sub1    <= (others => (others => '0'));
+                par_h   <= (others => '0');
+                par_s   <= (others => (others => '0'));
 
             elsif ser_cnt = 9 then
                 ---------------------------------------------------------------
@@ -267,6 +448,16 @@ begin
                 ---------------------------------------------------------------
                 ser_cnt <= 0;
 
+                -- Video guard band and preamble are only sent if active video
+                -- follows on this or the next line.
+                vid_next := (v_cnt = V_TOTAL - 1) or (v_cnt < V_DISPLAY_I - 1);
+                ip := 0;
+                pc := 0;
+                if h_cnt >= DI_DATA and h_cnt < DI_END then
+                    ip := h_cnt - DI_DATA;
+                    pc := ip mod 32;
+                end if;
+
                 -- TMDS encoding.
                 if de = '1' then
                     -- Active pixels: encode RGB data.
@@ -274,11 +465,129 @@ begin
                     code_d0 := tmds_encode(b, rd_d0);
                     code_d1 := tmds_encode(g, rd_d1);
                     code_d2 := tmds_encode(r, rd_d2);
+                elsif vid_next and h_cnt >= VG_START then
+                    -- Video guard band
+                    code_d0 := "1011001100";
+                    code_d1 := "0100110011";
+                    code_d2 := "1011001100";
+                elsif vid_next and h_cnt >= VP_START then
+                    -- Video preamble: CTL = 1000
+                    code_d0 := control_code(vsync, hsync);
+                    code_d1 := control_code('0', '1');
+                    code_d2 := control_code('0', '0');
+                elsif h_cnt >= DI_PRE and h_cnt < DI_PRE + 8 then
+                    -- Data island preamble: CTL = 1010
+                    code_d0 := control_code(vsync, hsync);
+                    code_d1 := control_code('0', '1');
+                    code_d2 := control_code('0', '1');
+                elsif (h_cnt >= DI_PRE + 8 and h_cnt < DI_DATA)
+                        or (h_cnt >= DI_END and h_cnt < DI_END + 2) then
+                    -- Data island leading / trailing guard band
+                    code_d0 := terc4("11" & vsync & hsync);
+                    code_d1 := "0100110011";
+                    code_d2 := "0100110011";
+                elsif h_cnt >= DI_DATA and h_cnt < DI_END then
+                    -- Data island: header on D0, subpackets on D1 / D2
+                    if ip < 32 then
+                        cur_hdr := hdr0;
+                        cur_sub := sub0;
+                    else
+                        cur_hdr := hdr1;
+                        cur_sub := sub1;
+                    end if;
+                    if pc < 24 then
+                        hbit := cur_hdr(pc);
+                    else
+                        hbit := par_h(pc - 24);
+                    end if;
+                    for j in 0 to 3 loop
+                        if pc < 28 then
+                            bit_e(j) := cur_sub(j)(2*pc);
+                            bit_o(j) := cur_sub(j)(2*pc + 1);
+                        else
+                            bit_e(j) := par_s(j)(2*pc - 56);
+                            bit_o(j) := par_s(j)(2*pc - 55);
+                        end if;
+                    end loop;
+                    if pc = 0 then
+                        code_d0 := terc4('0' & hbit & vsync & hsync);
+                    else
+                        code_d0 := terc4('1' & hbit & vsync & hsync);
+                    end if;
+                    code_d1 := terc4(bit_e);
+                    code_d2 := terc4(bit_o);
                 else
                     -- Blanking: carry sync polarity in D0 control codes.
                     code_d0 := control_code(vsync, hsync);
                     code_d1 := control_code('0', '0');
                     code_d2 := control_code('0', '0');
+                end if;
+
+                -- BCH parity generation, two subpacket bits / one header bit
+                -- per pixel; parity is sent in the last four pixels.
+                if h_cnt >= DI_DATA and h_cnt < DI_END then
+                    if pc < 28 then
+                        for j in 0 to 3 loop
+                            par_s(j) <= ecc_step(ecc_step(par_s(j), cur_sub(j)(2*pc)),
+                                                 cur_sub(j)(2*pc + 1));
+                        end loop;
+                        if pc < 24 then
+                            par_h <= ecc_step(par_h, cur_hdr(pc));
+                        end if;
+                    elsif pc = 31 then
+                        par_h <= (others => '0');
+                        par_s <= (others => (others => '0'));
+                    end if;
+                else
+                    par_h <= (others => '0');
+                    par_s <= (others => (others => '0'));
+                end if;
+
+                -- Once per line: queue the audio sample packet. 48 kHz audio
+                -- on a 31468.5 Hz line rate gives 572/375 samples per line.
+                if h_cnt = 0 then
+                    acc_n := aud_acc + 572;
+                    if acc_n >= 750 then
+                        ns := 2;
+                        aud_acc <= acc_n - 750;
+                        pres := "0011";
+                    else
+                        ns := 1;
+                        aud_acc <= acc_n - 375;
+                        pres := "0001";
+                    end if;
+                    sl := aud_s(7 downto 0);
+                    sr := aud_s(15 downto 8);
+                    bflags := "0000";
+                    sub0 <= (others => (others => '0'));
+                    for k in 0 to 3 loop
+                        if k < ns then
+                            sub0(k) <= sample_sub(sl, sr, (aud_fc + k) mod 192);
+                            if (aud_fc + k) mod 192 = 0 then
+                                bflags(k) := '1';
+                            end if;
+                        end if;
+                    end loop;
+                    hdr0 <= bflags & "0000" & "000" & '0' & pres & x"02";
+                    aud_fc <= (aud_fc + ns) mod 192;
+                end if;
+
+                -- Slot 1 rotates through ACR, AVI InfoFrame, Audio InfoFrame, null.
+                if h_cnt = 1 then
+                    case v_cnt mod 4 is
+                        when 0 =>
+                            hdr1 <= x"000001";
+                            sub1 <= (others => ACR_SUB);
+                        when 1 =>
+                            hdr1 <= x"0D0282";
+                            sub1 <= AVI_SUB;
+                        when 2 =>
+                            hdr1 <= x"0A0184";
+                            sub1 <= AIF_SUB;
+                        when others =>
+                            hdr1 <= x"000000";
+                            sub1 <= (others => (others => '0'));
+                    end case;
                 end if;
 
                 -- Load the TMDS clock channel (always "1111100000" = pixel clock).

@@ -215,7 +215,9 @@ architecture Behavioral of ShellUltraHdmi is
 	   spi_naudio : out std_logic;
 	   spi_aclk : out std_logic;
 	   spi_amosi : out std_logic;
-	   nldac : out std_logic
+	   nldac : out std_logic;
+	   audio_l : out std_logic_vector(7 downto 0);
+	   audio_r : out std_logic_vector(7 downto 0)
 				
 	 );
 	end component;
@@ -245,6 +247,8 @@ architecture Behavioral of ShellUltraHdmi is
             r          : in  std_logic_vector(7 downto 0);
             g          : in  std_logic_vector(7 downto 0);
             b          : in  std_logic_vector(7 downto 0);
+            audio_l    : in  std_logic_vector(7 downto 0);
+            audio_r    : in  std_logic_vector(7 downto 0);
             h_out      : out std_logic_vector(9 downto 0);
             v_out      : out std_logic_vector(9 downto 0);
             tmds_clk_p : out std_logic;
@@ -291,6 +295,8 @@ architecture Behavioral of ShellUltraHdmi is
     signal g_s     : std_logic_vector(7 downto 0);
     signal b_s     : std_logic_vector(7 downto 0);
 	 signal hdmi_mode: std_logic;
+	 signal audio_l: std_logic_vector(7 downto 0);
+	 signal audio_r: std_logic_vector(7 downto 0);
 	 signal dispen	 : std_logic;
 	 
 begin
@@ -378,7 +384,9 @@ begin
 	spi_naudio,
 	spi_aclk,
 	spi_amosi,
-	nldac
+	nldac,
+	audio_l,
+	audio_r
 	);
 
     hdmi : HdmiConverter
@@ -391,6 +399,8 @@ begin
         r          => r_s,
         g          => g_s,
         b          => b_s,
+        audio_l    => audio_l,
+        audio_r    => audio_r,
         h_out      => h_cnt,
         v_out      => v_cnt,
         tmds_clk_p => tmds_ck,

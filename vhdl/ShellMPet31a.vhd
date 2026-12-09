@@ -225,7 +225,9 @@ architecture Behavioral of ShellUPet is
 	   spi_naudio : out std_logic;
 	   spi_aclk : out std_logic;
 	   spi_amosi : out std_logic;
-	   nldac : out std_logic
+	   nldac : out std_logic;
+	   audio_l : out std_logic_vector(7 downto 0);
+	   audio_r : out std_logic_vector(7 downto 0)
 				
 	 );
 	end component;
@@ -335,7 +337,9 @@ top_c: Top
 	spi_naudio,
 	spi_aclk,
 	spi_amosi,
-	nldac
+	nldac,
+	open,
+	open
 	);
 
 end Behavioral;

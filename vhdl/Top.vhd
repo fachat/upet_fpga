@@ -115,7 +115,9 @@ entity Top is
 		spi_naudio : out std_logic;
 		spi_aclk : out std_logic;
 		spi_amosi : out std_logic;
-		nldac : out std_logic
+		nldac : out std_logic;
+		audio_l : out std_logic_vector(7 downto 0);
+		audio_r : out std_logic_vector(7 downto 0)
 				
 	-- debug
 		--dbg: in std_logic
@@ -430,6 +432,9 @@ architecture Behavioral of Top is
 		spi_aclk: out std_logic;
 		spi_amosi: out std_logic;
 		nldac: out std_logic;
+
+		audio_l: out std_logic_vector(7 downto 0);
+		audio_r: out std_logic_vector(7 downto 0);
 
 		reset: in std_logic
 	);
@@ -826,6 +831,9 @@ begin
 		spi_aclk,
 		spi_amosi,
 		nldac_int,
+
+		audio_l,
+		audio_r,
 
 		reset
 	);

@@ -54,6 +54,10 @@ entity DAC is
 		spi_amosi: out std_logic;
 		nldac: out std_logic;
 
+		-- current audio values (unsigned), always valid
+		audio_l: out std_logic_vector(7 downto 0);
+		audio_r: out std_logic_vector(7 downto 0);
+
 		reset: in std_logic
 	);
 
@@ -193,6 +197,7 @@ begin
 			nldac <= '1';
 			dac_rp <= (others => '0');
 			spi_done <= '0';
+			spi_buf <= (others => x"80");
 		elsif (falling_edge(qclk) and spi_ce = '1') then
 
 			if (spi_start = '1' and data_avail = '1') then
@@ -284,6 +289,9 @@ begin
 	--  2: --
 	--  1: --
 	--  0: --
+	audio_l <= spi_buf(0);
+	audio_r <= spi_buf(1);
+
 	spi_msg(15) <= spi_chan;
 	spi_msg(14) <= '0';	-- n/a bit
 	spi_msg(13) <= '1';	-- gain TODO

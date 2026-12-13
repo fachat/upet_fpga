@@ -21,7 +21,7 @@ SPI interface for various other devices.
 ![Micro-PET architecture](images/upet-system-architecture.png)
 
 The FPGA uses the video RAM
-to create a VGA video output with 768x576 resolution at 60 Hz. When the CPU 
+to create a VGA video output with 720x576 resolution at 50 Hz (or 720x480 at 60 Hz). When the CPU 
 tries to access this memory, it is halted by stretching Phi2 until there is no 
 access needed for video output or DAC DMA.
 
@@ -89,7 +89,7 @@ Currently only these banks are supported:
 ### $e801 (59393) Memory Map Control
 
 - Bit 0: 0= allow cross-bank access in emulation mode, 1= lock CPU into bank 0 in emulation mode
-- Bit 1: 0= normal mode, 1= initial boot mode, swap FRAM and VRAM (see above)
+- Bit 1: unused on current boards, must be 0 (only older, no longer supported boards used it to swap FRAM and VRAM during boot)
 - Bit 2: unused, must be 0
 - Bit 3: 0= 8296 mode is disabled / locked ($fff0 disabled); 1= 8296 control port $fff0 enabled
 - Bit 4: 0= $009xxx is writable, 1= write protected
@@ -99,7 +99,7 @@ Currently only these banks are supported:
 
 ### $e802 (59394) Low32k Bank Control
 
-- Bit 0-3: number of 32k bank in 512k Fast RAM (banks 0-7), for the lowest 32k of system
+- Bit 0-3: number of 32k bank in 512k Fast RAM (banks 0-15), for the lowest 32k of system
 - Bit 4-7: unused, must be 0
 
 This allows re-mapping the lower 32k of bank 0, i.e. including stack and zeropage/direct page
@@ -111,7 +111,7 @@ areas between multiple locations in fast RAM.
   - 00 = 1 MHz
   - 01 = 2 MHz
   - 10 = 4 MHz
-  - 11 = 12.5 MHz with wait states for video access to VRAM
+  - 11 = 13.5 MHz (full speed, with the 54 MHz main clock) with wait states for video access to VRAM
 - Bit 2-6: unused, must be 0
 - Bit 7: when set, do hide bogus CPU cycles (VPA=VDA=0) inside phi1 if not on full speed
 
@@ -299,16 +299,14 @@ upper 32k of bank 0 when the 8296 control register at $fff0 is set.
 When the CPU boots, it tries to do so from bank 0. Here we have RAM, so we have to provide some 
 initial mapping.
 
-The problem here is that the CPU boots from bank 0, but the CPLD can only
-write to Video RAM. So, the boot code from the SPI Flash can only be written
-into Video RAM to boot the CPU. Therefore, a bit in the control register
-switches the two RAM areas. On hardware reset the Video RAM is mapped to 
-banks 0-7 and Fast RAM to banks 8-15. 
+On reset, the FPGA loads the first 256 bytes of the SPI boot flash directly into the
+top page of bank 0 in Fast RAM, where the CPU finds its reset vector. From there, the
+boot code loads the rest of the system. 
 
-The first thing the boot code does is to copy itself to Fast RAM, and
-switch over the two RAM chips.
-
-![MicroPET Boot memory map](images/boot-map.png)
+Note: older, no longer supported boards could only write to Video RAM during boot. 
+There, a bit in the memory map control register swapped the two RAM chips during boot 
+(Video RAM in banks 0-7, Fast RAM in banks 8-15), and the boot code copied itself to Fast RAM 
+before switching back. This is not used on current boards.
 
 ### Video Map
 

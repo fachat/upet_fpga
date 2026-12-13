@@ -368,21 +368,27 @@ To use this mode, extended mode bit r32.2 is set, and attribute enable bit r32.0
 
 ## Control Ports
 
-### Micro-PET
+There are system control ports in the FPGA that affect video operation as well, and relate to the integration of the
+Video output into the system architecture. See the [FPGA README](README.md#system-control-ports) for the full description
+of all control ports.
 
-There are two Micro-PET control ports that affect video operation as well, and relate to the integration of the
-Video output into the system architecture.
+Note: earlier versions used $e800 as video control register, and bits 4-6 of $e802 for the video window. 
+These functions have moved to $e807 and $e805 respectively. $e800 is now the register bank select register,
+and $e802 only selects the low 32k bank.
 
-#### $e800 (59392) Video Control
+#### $e807 (59399) Video Control
 
-- Bit 0: unused - must be 0
-- Bit 1: 0= 40 column display, 1= 80 column display (OR'd with the Viccy register value from above)
+- Bit 0: HDMI mode 1= HDMI output on shared VGA/HDMI output lines, 0= VGA output (default)
+- Bit 1: set to 1 to force 80 column mode; 0= set 80 col mode from VICCY registers
 - Bit 2: 0= screen character memory in bank 0, 1= character memory only in video bank (see memory map)
-- Bit 3-6: unused - must be 0
+- Bit 3: 0= map char/colour RAM in $8xxx, 1= map only character memory
+- Bit 4: unused, must be 0
+- Bit 6-5: video window size
+   - 00 = 1k
+   - 01 = 2k
+   - 10 = 4k
+   - 11 = 8k (2nd 4k write only)
 - Bit 7: 0= video enabled; 1= video disabled
-
-Note, that bit 1 (40/80 column) is deprecated and will be removed once the firmware gets updated
-to actually use the Viccy registers.
 
 ##### Screen mirror in bank 0
 
@@ -393,20 +399,19 @@ the available memory bandwidth is shared with the video access.
 To allow the PET code to directly write to $8xxx for character video memory, Bit 2 maps
 the $8xxx window in CPU bank 0 to the VRAM video bank.
 
-Note that with the register $e802, the position of the video window in the video bank
+Note that with the register $e805, the position of the video window in the video bank
 can be changed (while it stays at $8xxx in the CPU memory bank 0). This allows 
 for easy switching between multiple screens beyond the 4k limit of the PET video memory
 window at $8xxx.
 
-#### $e802 (59394) Bank Control
+#### $e805 (59397) Video Window
 
-This register allows re-mapping memory maps in bank 0:
+In char/colour map mode (video control bit 3 = 0):
 
-- Bit 0-3: map the low 32k in bank 0 to any of the 16 32k pages in the 512k Fast RAM area
-- Bit 4-6: map the 2k video window at $8000 and the 2k colour RAM window at $8800 as described below
-- Bit 7: unused, must be 0
+- Bit 0-2: map the 2k video window at $8000 and the 2k colour RAM window at $8800 as described below
+- Bit 3-7: unused, must be 0
 
-The three bits in the video map allow for eight configurations. These determine where in 
+The three bits allow for eight configurations. These determine where in 
 the video bank ($08xxxx) the video window at $008xxx is mapped:
 
   - $80xx
@@ -424,7 +429,8 @@ Note that the colour RAM window at $8800-$8fff maps correspondingly to start at
   - ...
   - $f8xx
 
-Note, that this register may in a future release be separated from the memory bank register.
+In char only (8296) mode (video control bit 3 = 1), the colour window is switched off, 
+the full 4k video window is mapped to character memory, and only bits 1 and 2 are valid.
 
 ### Video memory mapping
 

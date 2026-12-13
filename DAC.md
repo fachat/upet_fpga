@@ -19,7 +19,7 @@ This is an overview on the register set. These are the memory locations seen by 
 - $e833 (59443): DMA block length low (7-0)
 - $e834 (59444): DMA block length mid (15-8)
 - $e835 (59445): DMA block length high (18-16)
-- $e836 (59446): DMA rate low (7-0), counted in 1/64 of the main clock (50MHz)
+- $e836 (59446): DMA rate low (7-0), counted in 1/64 of the main clock (54 MHz)
 - $e837 (59447): DMA rate high (17-8)
 
 - $e83c (59452): Channel 0: Write: send new data byte to DAC (not when DMA is active); read: last byte sent to DAC

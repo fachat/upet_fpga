@@ -394,8 +394,8 @@ begin
         clk54      => q50m,
         reset_n    => nres,
         de         => de_s,
-        hsync      => not(vga_hsync),
-        vsync      => not(vga_vsync),
+        hsync      => hsync_s,
+        vsync      => vsync_s,
         r          => r_s,
         g          => g_s,
         b          => b_s,
@@ -410,6 +410,8 @@ begin
     );
 
 	de_s <= dispen;
+	hsync_s <= not vga_hsync;
+	vsync_s <= not vga_vsync;
 	
     video_gen_p : process(dotclk0)
     begin					  
@@ -420,27 +422,17 @@ begin
 				b_s <= v_out(1) & v_out(0) & v_out(1) & v_out(0) & v_out(1) & v_out(0) & v_out(1) & v_out(0);
         end if;
 	
-		if (hdmi_mode = '1') then
-			hdmi_ck_p <= tmds_ck;
-			hdmi_ck_n <= not(tmds_ck);
-
-			hdmi_d0_p <= tmds_d0;
-			hdmi_d0_n <= not(tmds_d0);
-			hdmi_d1_p <= tmds_d1;
-			hdmi_d1_n <= not(tmds_d1);
-			hdmi_d2_p <= tmds_d2;
-			hdmi_d2_n <= not(tmds_d2);
-		else
-			hdmi_ck_p <= vga_vsync;
-			hdmi_ck_n <= vga_hsync;
-
-			hdmi_d0_p <= v_out(1);
-			hdmi_d0_n <= v_out(0);
-			hdmi_d1_p <= v_out(3);
-			hdmi_d1_n <= v_out(2);
-			hdmi_d2_p <= v_out(5);
-			hdmi_d2_n <= v_out(4);
-		end if;
 	end process;
+
+	-- Keep the 250 MHz serialized TMDS stream out of the dot-clocked video
+	-- process above; sampling it there would discard nine of every ten bits.
+	hdmi_ck_p <= tmds_ck when hdmi_mode = '1' else vga_vsync;
+	hdmi_ck_n <= not tmds_ck when hdmi_mode = '1' else vga_hsync;
+	hdmi_d0_p <= tmds_d0 when hdmi_mode = '1' else v_out(1);
+	hdmi_d0_n <= not tmds_d0 when hdmi_mode = '1' else v_out(0);
+	hdmi_d1_p <= tmds_d1 when hdmi_mode = '1' else v_out(3);
+	hdmi_d1_n <= not tmds_d1 when hdmi_mode = '1' else v_out(2);
+	hdmi_d2_p <= tmds_d2 when hdmi_mode = '1' else v_out(5);
+	hdmi_d2_n <= not tmds_d2 when hdmi_mode = '1' else v_out(4);
 
 end Behavioral;

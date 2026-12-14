@@ -39,8 +39,8 @@ entity HdmiConverter is
         g          : in  std_logic_vector(7 downto 0);   -- green channel
         b          : in  std_logic_vector(7 downto 0);   -- blue channel
         -- Audio inputs: current unsigned 8 bit sample of each channel
-        audio_l    : in  std_logic_vector(7 downto 0);
-        audio_r    : in  std_logic_vector(7 downto 0);
+        audio_l    : in  std_logic_vector(7 downto 0) := "10000000";
+        audio_r    : in  std_logic_vector(7 downto 0) := "10000000";
 		  
         -- Pixel position outputs (for caller to generate video signals)
         h_out      : out std_logic_vector(9 downto 0);   -- horizontal pixel index

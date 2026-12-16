@@ -1202,7 +1202,7 @@ begin
 	
 			
 	-- data transfer between CPU data bus and video/memory data bus
-	vd_out_p: process(spi_dout, D, VA_select_d, ramrwb_int)
+	vd_out_p: process(spi_dout, D, VA_select_d, ramrwb_int, m_vramsel_out)
 	begin
 		case (VA_select_d) is
 		when VRA_CPU =>

@@ -190,7 +190,7 @@ begin
 	bank <= bankl;
 	
 	low64k <= '1' when bank = "00000000" else '0';
-	low32k <= '1' when low64k = '1' and A(15) = '0' else '0';
+	low32k <= '1' when low64k = '1' and A(15) = '0' and boot = '0' else '0';
 	
 	-- first 512k is fram
 	low32k_fram <= '1' when lowbank(7 downto 4) = "0000" else '0';
@@ -442,12 +442,12 @@ begin
 	vramsel_int <= '0' when avalid = '0' else
 			'1' when (low64k = '1' and screenon = '1' and screen = '1') else
 			'1' when (low64k = '1' and do_page9_map = '1') else
-			boota19 when low32k = '0' or low32k_vram = '0' else
-			'1';
+			'1' when (low32k = '1' and low32k_vram = '1') else
+			boota19;
 
-	framsel_int <= '0' when avalid='0' or boota19 = '1' else	-- not in upper half of 1M address space is ROM (4-7 are ignored, only 1M addr space)
-			'1' when low64k = '0' else
-			low32k_fram when low32k = '1' else	-- lowest 32k or 64k-512k is RAM, i.e. all above 64k besides ROM
+	framsel_int <= '0' when avalid='0' or boota19 = '1' else	-- not in upper half of 1M address space (is vRAM; 4-7 are ignored, only 1M addr space)
+			'1' when low64k = '0' else		-- 64k-512k is RAM, i.e. all above 64k besides ROM
+			low32k_fram when low32k = '1' else	-- lowest 32k is switched by low32k_fram
 			'0' when (screenon = '1' and screen8 = '1') -- only disable in $8xxx to allow write to $9xxx
 					or iowin_int = '1' or buswin = '1' or wprot = '1' 
 					or do_page9_map ='1' else	-- not in screen window
@@ -455,19 +455,6 @@ begin
 			'0' when petio = '1' else	-- not in I/O space
 			'1';
 			
-	ram_p: process(phi2, avalid, boota19, low64k, A, screenon, iowin_int2, buswin, wprot, c8296ram, petio) 
-	begin
-		if (rising_edge(phi2)) then
-		end if;
-	end process;
-			ffsel <= ffsel_int;
-			iowin <= iowin_int2;
-			iosel <= iosel_int;
-			memsel <= memsel_int;
-			RA <= RA_int;
-			framsel <= framsel_int;
-			vramsel <= vramsel_int;
-	
 	iosel_int <= '0' when avalid='0' 
 					or low64k = '0' 			-- not in lowest 64k
 					or c8296ram = '1' else 	-- or if in 8296 ram instead of normal address map and no peekthrough
@@ -477,7 +464,8 @@ begin
 	iowin_int2 <= '0' when avalid = '0' 
 			else iowin_int;
 	
-	memsel_int <= '1' when bank(7 downto 4) = "0001" or low32k_memsel = '1' else
+	memsel_int <= '0' when avalid = '0' else
+			'1' when bank(7 downto 4) = "0001" or (low32k = '1' and low32k_memsel = '1') else
 			buswin;
 			
 	ffsel_int <= '0' when avalid='0' else
@@ -485,6 +473,14 @@ begin
 				and A(15 downto 8) = x"FF" else 
 			'0';
 
+	ffsel <= ffsel_int;
+	iowin <= iowin_int2;
+	iosel <= iosel_int;
+	memsel <= memsel_int;
+	RA <= RA_int;
+	framsel <= framsel_int;
+	vramsel <= vramsel_int;
+	
 	-----------------------------------
 	-- cfg
 	

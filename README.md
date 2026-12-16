@@ -99,11 +99,10 @@ Currently only these banks are supported:
 
 ### $e802 (59394) Low32k Bank Control
 
-- Bit 0-3: number of 32k bank in 512k Fast RAM (banks 0-15), for the lowest 32k of system
-- Bit 4-7: unused, must be 0
+- Bit 0-7: number of 32k bank in max 8MB address space, for the lowest 32k of system
 
 This allows re-mapping the lower 32k of bank 0, i.e. including stack and zeropage/direct page
-areas between multiple locations in fast RAM.
+areas between multiple locations in fast or video RAM, or even bus memory.
 
 ### $e803 (59395) Speed Control
 

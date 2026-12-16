@@ -210,7 +210,7 @@ architecture Behavioral of Top is
 	signal wp_romB : std_logic;
 	signal wp_romPET : std_logic;
 	signal is8296 : std_logic;
-	signal lowbank : std_logic_vector(3 downto 0);
+	signal lowbank : std_logic_vector(7 downto 0);
 	signal hibank : std_logic_vector(3 downto 0);
 	signal vidblock : std_logic_vector(2 downto 0);
 	signal is_user_reg: std_logic;
@@ -346,7 +346,7 @@ architecture Behavioral of Top is
 	   framsel: out std_logic;
 
 	   boot: in std_logic;
-	   lowbank: in std_logic_vector(3 downto 0);
+	   lowbank: in std_logic_vector(7 downto 0);
 		hibank : in std_logic_vector(3 downto 0);
 	   vidblock: in std_logic_vector(2 downto 0);
 	   vsize: in std_logic_vector(1 downto 0);	-- 0=1k, 1=2k, 2=4k, 3=8k
@@ -948,7 +948,7 @@ begin
 					wp_romPET <= D(7);
 				when "010" =>
 					-- bank controls
-					lowbank <= D(3 downto 0);
+					lowbank <= D;
 				when "011" =>
 					-- speed controls
 					mode(1 downto 0) <= D(1 downto 0); -- speed bits
@@ -1010,7 +1010,7 @@ begin
 						s0_d(7) <= wp_romPET;
 					when "010" =>
 						-- bank controls
-						s0_d(3 downto 0) <= lowbank;
+						s0_d <= lowbank;
 					when "011" =>
 						-- speed controls
 						s0_d(1 downto 0) <= mode(1 downto 0); -- speed bits

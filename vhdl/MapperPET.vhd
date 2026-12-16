@@ -60,7 +60,7 @@ entity Mapper is
 	   framsel: out std_logic;
 	   
 	   boot: in std_logic;
-	   lowbank: in std_logic_vector(3 downto 0);
+	   lowbank: in std_logic_vector(7 downto 0);
 	   hibank: in std_logic_vector(3 downto 0);
 	   vidblock: in std_logic_vector(2 downto 0);
 	   vsize: in std_logic_vector(1 downto 0);	-- 0=1k, 1=2k, 2=4k, 3=8k
@@ -99,7 +99,12 @@ architecture Behavioral of Mapper is
 	
 	-- convenience
 	signal low64k: std_logic;
-	--signal low32k: std_logic;
+	
+	signal low32k: std_logic;
+	signal low32k_vram: std_logic;
+	signal low32k_fram: std_logic;
+	signal low32k_memsel: std_logic;
+	
 	signal c8296ram: std_logic;
 	signal isblockCtoF: std_logic;
 	signal isblock8: std_logic;
@@ -185,7 +190,15 @@ begin
 	bank <= bankl;
 	
 	low64k <= '1' when bank = "00000000" else '0';
-	--low32k <= '1' when low64k = '1' and A(15) = '0' else '0';
+	low32k <= '1' when low64k = '1' and A(15) = '0' else '0';
+	
+	-- first 512k is fram
+	low32k_fram <= '1' when lowbank(7 downto 4) = "0000" else '0';
+	-- 2nd 512k is vram
+	low32k_vram <= '1' when lowbank(7 downto 4) = "0001" else '0';
+	-- 2nd MB is bus
+	low32k_memsel <= '0'; --'1' when lowbank(7 downto 3) = "001" else '0';
+	
 	
 	petio <= '1' when A(15 downto 8) = x"E8"
 		else '0';
@@ -429,11 +442,12 @@ begin
 	vramsel_int <= '0' when avalid = '0' else
 			'1' when (low64k = '1' and screenon = '1' and screen = '1') else
 			'1' when (low64k = '1' and do_page9_map = '1') else
-			boota19;			-- second 512k (or 1st 512k on boot)
+			boota19 when low32k = '0' or low32k_vram = '0' else
+			'1';
 
-	framsel_int <= '0' when avalid='0' 
-					or boota19 = '1' else	-- not in upper half of 1M address space is ROM (4-7 are ignored, only 1M addr space)
-			'1' when low64k = '0' or A(15) = '0' else	-- lowest 32k or 64k-512k is RAM, i.e. all above 64k besides ROM
+	framsel_int <= '0' when avalid='0' or boota19 = '1' else	-- not in upper half of 1M address space is ROM (4-7 are ignored, only 1M addr space)
+			'1' when low64k = '0' else
+			low32k_fram when low32k = '1' else	-- lowest 32k or 64k-512k is RAM, i.e. all above 64k besides ROM
 			'0' when (screenon = '1' and screen8 = '1') -- only disable in $8xxx to allow write to $9xxx
 					or iowin_int = '1' or buswin = '1' or wprot = '1' 
 					or do_page9_map ='1' else	-- not in screen window
@@ -463,8 +477,7 @@ begin
 	iowin_int2 <= '0' when avalid = '0' 
 			else iowin_int;
 	
-	memsel_int <= '1' when
-		bank(7 downto 4) = "0001" else
+	memsel_int <= '1' when bank(7 downto 4) = "0001" or low32k_memsel = '1' else
 			buswin;
 			
 	ffsel_int <= '0' when avalid='0' else

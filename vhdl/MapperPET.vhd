@@ -263,7 +263,8 @@ begin
 	
 	ra_p: process(page9_map, do_page9_map, A, screenon, isnocolmap, vidblock0, vidblock1, vidblock2, vidblock3, rwb, is8296,
 				cfg_mp, petio, isblock8, screen8, isblock9, isblocka, isblockb, isblockctof, bank,
-				low64k, lowbank,screenb0, hibank,scrpeek, wp_rom9, wp_roma, wp_romb, wp_rompet, iopeek, screen9)
+				low64k, lowbank,screenb0, hibank,scrpeek, wp_rom9, wp_roma, wp_romb, wp_rompet, iopeek, screen9,
+				low32k, low32k_fram, low32k_memsel)
 	begin
 
 		wprot <= '0';
@@ -303,7 +304,8 @@ begin
 	--
 		
 		-- map upper address bits (19-15)
-		if (low32k = '1') then
+		if (low64k = '1' and A(15) = '0') then
+			-- lower 32k of bank 0 (also during boot, where the boot image in VRAM is used)
 			if (low32k_memsel = '1') then
 				RA_int(19) <= lowbank(4);
 			elsif (low32k_fram = '1') then

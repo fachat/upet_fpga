@@ -197,7 +197,7 @@ begin
 	-- 2nd 512k is vram
 	low32k_vram <= '1' when lowbank(7 downto 4) = "0001" else '0';
 	-- 2nd MB is bus
-	low32k_memsel <= '0'; --'1' when lowbank(7 downto 3) = "001" else '0';
+	low32k_memsel <= '0'; --'1' when lowbank(7 downto 5) = "001" else '0';
 	
 	
 	petio <= '1' when A(15 downto 8) = x"E8"
@@ -302,20 +302,28 @@ begin
 	-- physical address space generation
 	--
 		
-		-- map upper address bits (18-15)
-		RA_int(19 downto 16) <=	bank(3 downto 0);
-		RA_int(15) <= A(15);
-		if (low64k = '1') then
-			if (A(15) = '0') then
-				-- lower 32k in bank 0
-				RA_int(18 downto 15) <= lowbank(3 downto 0);
+		-- map upper address bits (19-15)
+		if (low32k = '1') then
+			if (low32k_memsel = '1') then
+				RA_int(19) <= lowbank(4);
+			elsif (low32k_fram = '1') then
+				RA_int(19) <= '0';
 			else
+				RA_int(19) <= '1';
+			end if;
+			RA_int(18 downto 15) <=	lowbank(3 downto 0);
+		else
+			-- any above 32k
+			RA_int(19 downto 16) <=	bank(3 downto 0);
+			RA_int(15) <= A(15);
+			
+			if (low64k = '1') then
 				-- upper 32k in bank 0
 				if (cfg_mp(7) = '0') then
 					-- no 8296 memory
 					if (screenb0 = '1' and screen8 = '1') then
 						-- video bank
-						RA_int(18 downto 15) <= "0001";
+						RA_int(19 downto 15) <= "10001";
 					else
 						-- mapped fram bank
 						RA_int(18 downto 15) <= hibank(3 downto 0);
@@ -326,7 +334,11 @@ begin
 					end if;
 				else
 					-- 8296 memory mapping
-					
+
+					if (scrpeek = '1' and screenb0 = '1' and screen8 = '1') then
+						-- video bank
+						RA_int(19 downto 15) <= "10001";
+					end if;
 					if (scrpeek = '0' and iopeek = '0') then
 						-- bank 1
 						RA_int(16) <= '1';

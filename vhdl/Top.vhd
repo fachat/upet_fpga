@@ -123,10 +123,7 @@ entity Top is
 	 );
 	 attribute system_jitter: string;
 	 attribute system_jitter of q50m: signal is "10 ps";
-	 attribute maxskew: string;
-	 attribute maxskew of q50m : signal is "3 ns";
-	 attribute maxdelay: string;
-	 attribute maxdelay of q50m : signal is "3 ns";
+	 -- MAXSKEW/MAXDELAY removed: timing is now in the UCF (PERIOD/OFFSET)
 end Top;
 
 architecture Behavioral of Top is

@@ -171,7 +171,8 @@ So, the colour RAM window at $8800-$8fff maps correspondingly to start at
 In this mode, the colour window is switched off, and normal video memory is mapped instead (i.e. the full 4k of video window
 is mapped into the character memory. 
 
-As a result, only bits 1 and 2 are valid from the Video window register.
+Bits 0-2 still select the start of the window in 2k steps: $8000-$87ff shows the
+selected 2k block, $8800-$8fff the next one (wrapping around from $b800 to $8000).
 
 ### $e806 (59398) Page 9 Map
 

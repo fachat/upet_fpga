@@ -51,12 +51,7 @@ entity Clock is
 	   
 	   dotclk: out std_logic_vector(3 downto 0) -- 1x, 1/2, 1/4, 1/8 pixel clock for video
 	 );
-	 attribute maxskew: string;
-	 attribute maxdelay: string;
-	 attribute maxskew of dotclk : signal is "4 ns";
-	 attribute maxdelay of dotclk : signal is "4 ns";
-	 attribute maxskew of memclk : signal is "4 ns";
-	 attribute maxdelay of memclk : signal is "4 ns";
+	 -- MAXSKEW/MAXDELAY removed: timing is now in the UCF (PERIOD/OFFSET)
 	 
 	 attribute clock_signal: string;
 	 attribute clock_signal of dotclk: signal is "yes";
@@ -70,6 +65,9 @@ architecture Behavioral of Clock is
 	signal dotclk_int: std_logic_vector(3 downto 0); 	-- delayed dotclk_cnt
 	
 	attribute clock_signal of clk_cnt: signal is "yes";
+	-- keep the dotclk_int net names: the UCF puts TNM_NET on "top_c/clocky/dotclk_int<1>" (memclk)
+	attribute keep: string;
+	attribute keep of dotclk_int: signal is "true";
 	--attribute clock_signal of dotclk_int: signal is "yes";
 	 
 	function To_Std_Logic(L: BOOLEAN) return std_ulogic is

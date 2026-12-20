@@ -546,7 +546,15 @@ begin
  			elsif (is_cpu_trigger = '1') then
 				is_cpu <= '1';
 			elsif (is_valid_cycle = '0'
-					and hide_bogus = '1') then
+					and hide_bogus = '1'
+					and do_cpu = '0') then
+				-- release an internal (bogus) cycle early. Only while the CPU
+				-- waits (do_cpu = 0, phi2 held high): then VDA/VPA show the
+				-- pending cycle. With do_cpu = 1, phi2 falls on this very qclk
+				-- edge, so VDA/VPA still belong to the cycle that just ended,
+				-- and the next cycle (often a real fetch) was released at full
+				-- speed after every internal cycle (burn-in "fast bogus
+				-- cycles": 1 instead of 3 slow cycles per dex/bne loop).
 				is_cpu <= '1';
 			elsif (do_cpu = '1') then
 				is_cpu <= '0';

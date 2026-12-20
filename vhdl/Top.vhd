@@ -309,7 +309,8 @@ architecture Behavioral of Top is
 	   chold	: out std_logic;
 	   csetup	: out std_logic;
 	   
-	   dotclk	: out std_logic_vector(3 downto 0)	-- pixel clock for video
+	   dotclk	: out std_logic_vector(3 downto 0);	-- pixel clock for video
+	   cbus	: in std_logic		-- CPU accesses the CS/A bus: shorten cphi2
 	 );
 	end component;
 	   
@@ -503,7 +504,8 @@ begin
 	   cphi2_int,
 	   chold,
 	   csetup,
-	   dotclk
+	   dotclk,
+	   is_bus
 	);
 
 	dotclk0 <= dotclk(0);
@@ -511,8 +513,12 @@ begin
 	-- shorten bus phi2 a tad bit on write cycles, to keep bus hold time
 	-- for slightly slower devices.
 	--cphi2 <= cphi2_int and (chold or rwb or not(is_bus));
-	-- shorten bus phi2 a bit for all bus cycles, to keep bus hold times
-	cphi2 <= cphi2_int and (chold or not(is_bus));
+	-- shorten bus phi2 a bit for all bus cycles, to keep bus hold times.
+	-- This is now done inside the clock module from a registered sample of
+	-- is_bus (cshort). It was: cphi2 <= cphi2_int and (chold or not(is_bus));
+	-- which let glitches of the combinational is_bus decode through to the
+	-- CS/A bus clock (VIA timers miscounting, burn-in T1/T2/bogus tests).
+	cphi2 <= cphi2_int;
 	
 	reset <= not(nres);
 	

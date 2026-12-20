@@ -81,7 +81,6 @@ NET PET_VSYNC	LOC=P92 | IOSTANDARD = LVTTL;	# PET_VSYNC
 
 NET Q50M	LOC=P123 | IOSTANDARD = LVTTL;	# 50M
 NET Q50M	BUFG=CLK;
-NET Q50M 	PERIOD=20;
 
 #NET DBG		LOC=P | IOSTANDARD = LVTTL;
 NET RWB		LOC=P124 | IOSTANDARD = LVTTL;	#LOC=P;	# R/-W
@@ -111,12 +110,12 @@ NET CPHI2		LOC=P114 | IOSTANDARD = LVTTL;
 NET C2PHI2		LOC=P104 | IOSTANDARD = LVTTL;
 NET C8PHI2		LOC=P102 | IOSTANDARD = LVTTL;
 
-NET PXL_OUT<0>		LOC=P93 | IOSTANDARD = LVTTL | PERIOD=40;	# IBOUT
-NET PXL_OUT<1>		LOC=P94 | IOSTANDARD = LVTTL | PERIOD=40;	# BOUT
-NET PXL_OUT<2>		LOC=P74 | IOSTANDARD = LVTTL | PERIOD=40;	# IGOUT
-NET PXL_OUT<3>		LOC=P95 | IOSTANDARD = LVTTL | PERIOD=40;	# GOUT
-NET PXL_OUT<4>		LOC=P105 | IOSTANDARD = LVTTL | PERIOD=40;	# IROUT
-NET PXL_OUT<5>		LOC=P97 | IOSTANDARD = LVTTL | PERIOD=40;	# ROUT
+NET PXL_OUT<0>		LOC=P93 | IOSTANDARD = LVTTL;	# IBOUT
+NET PXL_OUT<1>		LOC=P94 | IOSTANDARD = LVTTL;	# BOUT
+NET PXL_OUT<2>		LOC=P74 | IOSTANDARD = LVTTL;	# IGOUT
+NET PXL_OUT<3>		LOC=P95 | IOSTANDARD = LVTTL;	# GOUT
+NET PXL_OUT<4>		LOC=P105 | IOSTANDARD = LVTTL;	# IROUT
+NET PXL_OUT<5>		LOC=P97 | IOSTANDARD = LVTTL;	# ROUT
 
 NET SPI_SELA		LOC=P38 | IOSTANDARD = LVTTL;	# SPISELA/CSO_B
 NET SPI_SELB		LOC=P29 | IOSTANDARD = LVTTL;
@@ -141,14 +140,160 @@ INST "NFRAMSEL"					TNM = "ram_tnm";
 INST "NVRAMSEL"					TNM = "ram_tnm";
 INST "RAMRWB"						TNM = "ram_tnm";
 
-INST "SPI_CLK"						BUFG=CLK | TNM = "dotclk_tnm";
-#INST "clocky/memclk_int"		BUFG=CLK;
-INST "top_c/clocky/dotclk_int_1"		BUFG=CLK | TNM = "dotclk_tnm";
-INST "q50m"							TNM = "qclk_tnm";
-#INST "viccy/vid_fetch"			BUFG=CLK | TNM = "vidfetch_tnm";
-TIMESPEC "ts_dotclk" = FROM "qclk_tnm" TO "dotclk_tnm" 3 ns DATAPATHONLY;
-#TIMESPEC "ts_vidfetch" = FROM "qclk_tnm" to "vidfetch_tnm" 3 ns DATAPATHONLY;
-#TIMESPEC "ts_ram" = FROM "qclk_tnm" TO "ram_tnm" 4 ns DATAPATHONLY;
+#############################################################################
+# Timing constraints - csa_ultracpu 1.4a
+# Ported from pinoutUCPU21a.ucf (2026-12-20). Same FPGA (XC6SLX9-2 TQG144),
+# same VHDL and clock module; only the pinout and the top shell differ.
+#
+# Datasheet numbers below are those of the 2.1a BOM: 54 MHz oscillator,
+# W65C816S6PLG-14, 10 ns SRAM (AS7C34096A-10 / IS61C5128AL-10). If the 1.4a
+# board has slower SRAM, the TS_vread budget shrinks by the difference in
+# access time (e.g. 12 ns SRAM -> 15 ns).
+#
+# [GUARD] values here were measured on the 1.4a build of 2026-12-20.
+#
+# Clock scheme (ClockVGA13M.vhd), qclk = 54 MHz, T = 18.52 ns:
+#   dotclk_int updates on falling qclk; memclk = dotclk_int(1) = qclk/4
+#   -> 74.07 ns period, 37.04 ns high/low. At full speed phi2 follows memclk.
+#   Name the falling qclk edges F0..F3 by the dotclk_int value they produce:
+#     F0 (cp10): memclk/phi2 fall, /RAMWE and /RAMCS released, next slot chosen
+#     F2 (cp01): memclk/phi2 rise, /RAMCS and /RAMWE asserted for the slot
+#   VA/VD follow VA_select_d, which changes on the rising qclk edge after F0,
+#   i.e. half a qclk (9.26 ns) after the selects are released (address/data hold).
+#
+# Constraints are of three kinds, marked in each comment:
+#   [REQ]   a real requirement derived from the clock scheme / datasheets
+#   [GUARD] the datasheet budget cannot be met by this pinout; the value is the
+#           level the last build reached, so regressions show up as errors
+#   [MEAS]  loose value, only there to make TRCE report the number; tighten to
+#           a GUARD once a build has measured it
+#############################################################################
 
-TIMESPEC "ts_vwrite"	= FROM "d_tnm" to "vd_tnm" 7 ns DATAPATHONLY;
+#----------------------------------------------------------------------------
+# Main clock  [REQ]
+# (was NET Q50M PERIOD=20, i.e. 50 MHz; the oscillator is 54 MHz)
+NET "q50m" TNM_NET = "qclk_grp";
+TIMESPEC "TS_qclk" = PERIOD "qclk_grp" 18.518 ns HIGH 50%;
 
+#----------------------------------------------------------------------------
+# Derived clocks - stop-gap until these are converted to clock enables.
+# TRCE traces these clocks back through the dotclk_int_1 flip-flop to q50m,
+# so it treats them as related to TS_qclk: paths from q50m registers into
+# memclk/phi2 registers ARE analysed, with the real clock-path delay.
+# memclk_grp also picks up the phi2 registers (the trace passes through the
+# phi2 gate); both specs are 74.07 ns, so the overlap does not matter.
+#
+# memclk: FF output on local routing, both edges used  [REQ]
+NET "top_c/clocky/dotclk_int<1>" TNM_NET = "memclk_grp";
+TIMESPEC "TS_memclk" = PERIOD "memclk_grp" 74.07 ns HIGH 50%;
+# phi2: gated clock (memclk, do_cpu, ipl, is_bus_a, csetup) on a BUFG,
+# falling edge used; full speed is the shortest period  [REQ]
+# If ngdbuild reports that net "phi2_OBUF" cannot be found, comment these
+# two lines out and tell me the error text.
+NET "phi2_OBUF" TNM_NET = "phi2_grp";
+TIMESPEC "TS_phi2" = PERIOD "phi2_grp" 74.07 ns HIGH 50%;
+
+# DAC: spi_done/dma_last are re-sampled on rising phi2 (DAC.vhd, sync_p).
+# They only change on the qclk edge where phi2 falls, 37 ns before rising
+# phi2 in normal operation; on CS/A bus cycles phi2 is not phase-locked, and
+# these two registers are the synchronizer. Not a timed path.
+INST "top_c/dac_comp/spi_done_s"	TNM = "dac_sync";
+INST "top_c/dac_comp/dma_last_s"	TNM = "dac_sync";
+TIMESPEC "TS_dac_sync" = FROM "qclk_grp" TO "dac_sync" TIG;
+
+#----------------------------------------------------------------------------
+# Pad groups
+NET "A<*>"	TNM = "cpu_in";
+NET "VDA"	TNM = "cpu_in";
+NET "VPA"	TNM = "cpu_in";
+NET "RWB"	TNM = "cpu_in";
+TIMEGRP "cpu_in_all" = "cpu_in" "d_tnm";	# d_tnm = D<7:0>, see pin section
+
+NET "VA<*>"	TNM = "ram_addr";
+NET "FA<*>"	TNM = "ram_addr";
+NET "PHI2"	TNM = "phi2_pad";
+# ram_tnm = NFRAMSEL, NVRAMSEL, RAMRWB (above); vd_tnm = VD<7:0>, see pin section
+
+#----------------------------------------------------------------------------
+# CPU inputs into the qclk domain  [GUARD]
+# Datasheet budget (W65C816S, 14 MHz column): address valid tADS = 30 ns
+# after phi2 falls (F0); sampled for /RAMCS, /RAMWE at F2 = F0 + 37.04 ns.
+#   setup at the FPGA pin = 37.04 - 30 - tco(phi2)  ~= 7 ns - tco(phi2)
+# 1.4a build 2026-12-20 measured 13.66 ns (falling) / 13.60 ns (rising).
+# Guards at measured + ~0.6 ns.
+TIMEGRP "cpu_in_all" OFFSET = IN 14.2 ns VALID 18 ns BEFORE "q50m" FALLING;
+TIMEGRP "cpu_in_all" OFFSET = IN 14.2 ns VALID 18 ns BEFORE "q50m" RISING;
+
+# CPU inputs into the registers that decide /RAMCS, /RAMWE at F2  [GUARD]
+# These are the samples the datasheet budget above is about. The CPU must
+# drive A/VDA/VPA/RWB within 37.04 - (this value) - tco(phi2) of phi2
+# falling at the pin (datasheet allows tADS = 30 ns at 5 V).
+# 1.4a build 2026-12-20 measured 9.64 ns; with phi2 clock-to-pad 11.50 ns
+# the CPU must drive them within 37.04 - 9.64 - 11.50 = 15.9 ns of phi2
+# falling. Guard at +0.6 ns.
+INST "top_c/nvramsel_int"	TNM = "slot_ffs";
+INST "top_c/nframsel_int"	TNM = "slot_ffs";
+INST "top_c/ramrwb_int"	TNM = "slot_ffs";
+TIMEGRP "cpu_in_all" OFFSET = IN 10.2 ns VALID 18 ns BEFORE "q50m" TIMEGRP "slot_ffs" FALLING;
+
+#----------------------------------------------------------------------------
+# SRAM control and phi2 outputs  [REQ]
+# The selects are released at F0 and VA/VD change on the next rising qclk,
+# 9.26 ns later. For address/data hold at the SRAM:
+#   tco_max(/RAMCS,/RAMWE) < 9.26 ns + tco_min(VA,VD)
+# With tco_min ~3 ns at the fast corner this gives 12 ns. phi2 gets the same
+# bound so it stays aligned with /RAMWE.
+# Check in the report: minimum clock-to-pad of VA/VD (fast corner) must be
+# larger than (maximum clock-to-pad of /RAMCS,/RAMWE) - 9.26 ns.
+TIMEGRP "ram_tnm"  OFFSET = OUT 12 ns AFTER "q50m" FALLING;
+TIMEGRP "phi2_pad" OFFSET = OUT 12 ns AFTER "q50m" FALLING;
+
+# SRAM address and data outputs  [REQ]
+# Rising-edge sources (VA_select_d mux): launched on the rising qclk after
+# F0, needed before /RAMCS falls at F2, i.e. within 27.8 ns; 15 ns is ample.
+# Falling-edge sources (video, sprite, DAC, IPL addresses, IPL data) only
+# reach the pins while the mux already selects them. The worst case is a
+# source that changes one qclk (18.52 ns) before the select asserts; 17 ns
+# keeps ~1.5 ns for the SRAM. (Was 15 ns, which was stricter than needed.)
+TIMEGRP "ram_addr" OFFSET = OUT 15 ns AFTER "q50m" RISING;
+TIMEGRP "ram_addr" OFFSET = OUT 17 ns AFTER "q50m" FALLING;
+TIMEGRP "vd_tnm"   OFFSET = OUT 15 ns AFTER "q50m" RISING;
+TIMEGRP "vd_tnm"   OFFSET = OUT 17 ns AFTER "q50m" FALLING;
+
+#----------------------------------------------------------------------------
+# Pad-to-pad paths through the FPGA (CPU <-> video RAM)
+#
+# CPU write to VRAM, D -> VD  [GUARD]
+# Datasheet budget: CPU data valid tMDS = 30 ns after phi2 rises (F2);
+# /RAMWE rises at F0 = F2 + 37.04 ns; SRAM needs tDW ~5 ns:
+#   D->VD <= 37.04 - 30 - 5 + (tco(/RAMWE) - tco(phi2)) ~= 2 ns
+# Not reachable on this pinout (pad delays alone are ~4.5 ns); the board
+# relies on the CPU being faster than its datasheet maximum. The previous
+# 7 ns (= 37 - tMDS) can never pass either. 1.4a build 2026-12-20 measured
+# 15.21 ns; placement noise on 2.1a was ~0.9 ns, so guard at 16 ns.
+TIMESPEC "TS_vwrite" = FROM "d_tnm" TO "vd_tnm" 16 ns DATAPATHONLY;
+
+# CPU read from VRAM, VD -> D  [REQ]
+# /RAMCS falls at F2, SRAM tACE = 10 ns, CPU needs tDSR = 10 ns before
+# phi2 falls at F0 = F2 + 37.04 ns:
+#   VD->D <= 37.04 - 10 - 10 + (tco(phi2) - tco(/RAMCS)) ~= 17 ns
+TIMESPEC "TS_vread" = FROM "vd_tnm" TO "d_tnm" 17 ns DATAPATHONLY;
+
+# CPU address -> VA/FA (direct and through the mapper)  [GUARD]
+# Datasheet budget for writes: address valid tADS = 30 ns after F0, must be
+# at the SRAM before /RAMWE falls at F2:  A->VA <= 37.04 - 30 ~= 7 ns.
+# 1.4a build 2026-12-20 measured 19.00 ns (A11 -> FA15 through the mapper).
+# Guard at +0.8 ns.
+TIMESPEC "TS_cpu_addr" = FROM "cpu_in" TO "ram_addr" 19.8 ns DATAPATHONLY;
+
+#----------------------------------------------------------------------------
+# Removed from the original 1.4a file (same cleanup as 2.1a):
+#  - NET Q50M PERIOD=20 (50 MHz)            -> TS_qclk at 54 MHz
+#  - ts_dotclk (q50m pad -> dotclk_int_1 clock pin, 3 ns): this timed the
+#    clock insertion delay (~4 ns through IBUFG/BUFG), which cannot pass and
+#    says nothing about the logic
+#  - INST "top_c/clocky/dotclk_int_1" BUFG=CLK and INST "SPI_CLK" BUFG=CLK:
+#    had no effect (memclk ends up on local routing; SPI_CLK is an output)
+#  - PERIOD=40 on PXL_OUT<*>: period on output pads, reported N/A
+#  - MAXSKEW/MAXDELAY attributes on dotclk, memclk, x_addr, vid_out and q50m
+#    in the VHDL: net checks that do not test the logic

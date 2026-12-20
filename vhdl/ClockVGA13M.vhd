@@ -49,7 +49,11 @@ entity Clock is
 	   chold	: out std_logic;
 	   csetup: out std_logic;
 	   
-	   dotclk: out std_logic_vector(3 downto 0) -- 1x, 1/2, 1/4, 1/8 pixel clock for video
+	   dotclk: out std_logic_vector(3 downto 0); -- 1x, 1/2, 1/4, 1/8 pixel clock for video
+	   
+	   -- '1' when the CPU accesses the CS/A bus; cphi2 is then ended two qclk
+	   -- early (see cshort). Sampled once per bus cycle, so it cannot glitch cphi2.
+	   cbus	: in std_logic
 	 );
 	 -- MAXSKEW/MAXDELAY removed: timing is now in the UCF (PERIOD/OFFSET)
 	 
@@ -63,6 +67,7 @@ architecture Behavioral of Clock is
 	signal dotclk_cnt: std_logic_vector(3 downto 0); 	-- count for CPU and video access
 
 	signal dotclk_int: std_logic_vector(3 downto 0); 	-- delayed dotclk_cnt
+	signal cshort: std_logic;	-- cbus sampled at clk_cnt 51: shorten this cphi2 high phase
 	
 	attribute clock_signal of clk_cnt: signal is "yes";
 	-- keep the dotclk_int net names: the UCF puts TNM_NET on "top_c/clocky/dotclk_int<1>" (memclk)
@@ -189,8 +194,9 @@ begin
 			when "110001" =>  cphi2 <= '1';	c2phi2 <= '0';	c8phi2 <= '0'; clk1m <= '1'; clk2m <= '1'; clk4m <= '1';
 			when "110010" =>  cphi2 <= '1';	c2phi2 <= '0';	c8phi2 <= '0'; clk1m <= '1'; clk2m <= '1'; clk4m <= '1';
 			when "110011" =>  cphi2 <= '1';	c2phi2 <= '0';	c8phi2 <= '1'; clk1m <= '1'; clk2m <= '1'; clk4m <= '1';
-			when "110100" =>  cphi2 <= '1';	c2phi2 <= '0';	c8phi2 <= '1'; clk1m <= '0'; clk2m <= '0'; clk4m <= '0';
-			when "110101" =>  cphi2 <= '1';	c2phi2 <= '0';	c8phi2 <= '1'; clk1m <= '0'; clk2m <= '0'; clk4m <= '0';
+			-- last two qclk of cphi2 high (chold = 0): end cphi2 early for CPU bus cycles
+			when "110100" =>  cphi2 <= not(cshort);	c2phi2 <= '0';	c8phi2 <= '1'; clk1m <= '0'; clk2m <= '0'; clk4m <= '0';
+			when "110101" =>  cphi2 <= not(cshort);	c2phi2 <= '0';	c8phi2 <= '1'; clk1m <= '0'; clk2m <= '0'; clk4m <= '0';
 			-- 54
 
 			when others =>  cphi2 <= '0';	c2phi2 <= '0';	c8phi2 <= '0'; clk1m <= '0'; clk2m <= '0'; clk4m <= '0';
@@ -207,6 +213,17 @@ begin
 			if (	(clk_cnt(5 downto 1) = "11010")
 				) then
 				chold <= '0';
+			end if;
+			
+			-- Decide one qclk before chold goes low whether this cphi2 high phase
+			-- is shortened, and keep that decision. cbus is decoded from the CPU
+			-- address/VDA/VPA pins and can glitch while the CPU changes cycles
+			-- (every 74 ns, unrelated to the 1 MHz bus); gating cphi2 with it
+			-- combinationally put notches into cphi2, which the VIA timers count.
+			-- In a real bus cycle the CPU waits with a stable address, so cbus is
+			-- stable here.
+			if (clk_cnt = "110011") then
+				cshort <= cbus;
 			end if;
 			
 			-- only if csetup is '1', then the setup time of the CS/A bus

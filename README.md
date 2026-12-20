@@ -66,7 +66,7 @@ In addition, if enabled, the PET 8296 control port is available:
 
 This is an overview on the register set:
 
-- $e800 (59392)  [Video control (outdated)](#e800-59392-video-control)
+- $e800 (59392)  [Register bank select](#e800-59392-register-bank-select)
 - $e801 (59393)  [Memory map control](#e801-59393-memory-map-control)
 - $e802 (59394)  [Low32k bank](#e802-59394-low32k-bank)
 - $e803 (59395)  [Speed control](#e803-59395-speed-control)
@@ -77,13 +77,58 @@ This is an overview on the register set:
 
 ### $e800 (59392) Register Bank Select
 
-Select the register bank used at addresses $e800-$e80f. 
-Functionality aims to implement the [CBM PET Extensions](https://github.com/DLehenbauer/cbm-pet-extensions/tree/main) started 
-by Daniel Lehenbauer.
+Select the register bank used at addresses $e801-$e80f. 
+Functionality aims to implement the [Standard for CBM/PET Memory-Mapped Extensions](https://github.com/DLehenbauer/cbm-pet-extensions/blob/main/docs/core-standard.md) 
+started by Daniel Lehenbauer.
 
 Currently only these banks are supported:
 
 - $ff - legacy Micro-/Ulti-PET page, with registers as described here.
+
+#### Hardware detection (goal, not yet implemented)
+
+The goal is to implement the discovery and identification scheme of the standard:
+
+- Bank $e8: open bus. Reads from $e800-$e80f return $e8, writes to $e801-$e80f are ignored. 
+  Selected on power-on reset, so the extensions are invisible until software selects another bank.
+  Note: software (incl. the boot code) then has to select bank $ff before using the registers below.
+- Bank $00: discovery and identification, see below.
+- Bank $ff (and downwards): private Micro-/Ulti-PET registers.
+
+Detection: select bank $e8 and check that $e801 reads $e8; then select bank $00 and check that $e801 reads $e2.
+
+Bank $00 registers:
+
+| Address | Name | Contents |
+|---|---|---|
+| $e801 | FORMAT | always $e2 |
+| $e802 | HWID_L | hardware ID low byte: board family and FPGA generation (see below) |
+| $e803 | HWID_H | hardware ID high byte: fixed $af |
+| $e804 | HW_MAJOR | board version, major/minor as high/low nibble, e.g. $14 for 1.4, $30 for 3.0 |
+| $e805 | HW_MINOR | feature level (see below) |
+| $e806-$e80e | CAP | capability bits for standard banks (none defined yet) |
+| $e80f | STR_BANK | first private bank with a printable ID string, or $00 |
+
+HWID_L high nibble (board family):
+
+- $0x: Micro-PET
+- $1x: Ultra-CPU
+- $2x: Ulti-PET. Where Ulti-PET and Ultra-CPU use the same FPGA setup (e.g. ShellUltra), it is $2x also on the Ultra-CPU.
+
+HWID_L low nibble (hardware generation):
+
+- 0: CPLD (for completeness only - the CPLD is too small to implement this scheme)
+- 1: Spartan6 XC6SLX9, like most boards
+- 2: Spartan6 XC6SLX25, like the Ultra-CPU 3
+
+HW_MINOR (feature level):
+
+- $00: b/w video (CPLD level)
+- $01: colour and VGA video output
+- $02: HDMI video output
+- $03: HDMI and additional RAM (Ultra-CPU 3.0, additional RAM not yet utilized)
+
+Examples: Ulti-PET 1.3a = HWID $af21, HW_MAJOR $13, HW_MINOR $01; Ultra-CPU 3.0a = HWID $af12, HW_MAJOR $30, HW_MINOR $03.
 
 
 ### $e801 (59393) Memory Map Control

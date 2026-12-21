@@ -202,6 +202,26 @@ INST "top_c/dac_comp/dma_last_s"	TNM = "dac_sync";
 TIMESPEC "TS_dac_sync" = FROM "qclk_grp" TO "dac_sync" TIG;
 
 #----------------------------------------------------------------------------
+# Output slew rate (section B, 2026-12-21)
+# Fast slew on the on-board CPU / SRAM nets, whose output delays are in the
+# timing budgets below (TS_vwrite, TS_vread, TS_cpu_addr, the OFFSET OUT
+# groups). The default SLOW slew adds ~1-1.5 ns per output at 12 mA. The CS/A
+# bus nets (CPHI2, C2PHI2, C8PHI2, bus selects), video, SPI and the CPU
+# address/RWB pins (only driven during IPL) stay SLOW: long or off-board
+# lines, where slow edges keep ringing and crosstalk down.
+# If the board shows signal-integrity trouble afterwards (glitches on SRAM
+# data, rare crashes), first try DRIVE = 8 on these nets, then go back to
+# SLOW per group.
+NET "VD<*>"		SLEW = FAST;	# video RAM data
+NET "VA<*>"		SLEW = FAST;	# video RAM address
+NET "FA<*>"		SLEW = FAST;	# Fast RAM upper address
+NET "D<*>"		SLEW = FAST;	# CPU data (read data to the CPU)
+NET "NVRAMSEL"	SLEW = FAST;	# /RAMCS
+NET "NFRAMSEL"	SLEW = FAST;	# /FRAMSEL
+NET "RAMRWB"	SLEW = FAST;	# /RAMWE
+NET "PHI2"		SLEW = FAST;	# CPU clock
+
+#----------------------------------------------------------------------------
 # Pad groups
 NET "A<*>"	TNM = "cpu_in";
 NET "VDA"	TNM = "cpu_in";

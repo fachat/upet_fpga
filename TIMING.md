@@ -29,9 +29,13 @@ were analysed but deliberately postponed.
 
 ## Constraint set
 
-The timing constraints are in `pinouts/pinoutUCPU21a.ucf` and
-`pinouts/pinoutUCPU14a.ucf` (same structure, values measured per board). Each
-constraint is marked in its comment:
+The timing constraints are in the pinout files of all boards: 
+`pinouts/pinoutUCPU14a.ucf`, `pinoutUCPU20a.ucf`, `pinoutUCPU21a.ucf`,
+`pinoutUCPU30a.ucf`, `pinoutUPet12a.ucf`, `pinoutUPet13a.ucf`,
+`pinoutUPet13aHdmi.ucf`, and `pinoutMPet30b.ucf`, `pinoutMPet31a.ucf` in the
+`fpga` folder. They share one structure. The [GUARD] values are measured per
+board, from the first build of each board with these constraints
+(Ultra-CPU 1.4a and 2.1a in December 2026, all other boards on 2026-12-22). Each constraint is marked in its comment:
 
 - **[REQ]** a requirement derived from the clock scheme and datasheets
   (main clock, memclk/phi2 periods, output delays of selects/address/data,
@@ -166,3 +170,38 @@ points 3 and 4; point 2 optional.
 - The main clock's worst path depends on placement (long route from the
   `dotclk_int` registers across the chip); 0.8–1.8 ns slack in recent builds.
 - Ultra-CPU 2.1a: repaired; burn-in and DAC playback pass with the December changes.
+
+## Results per board (build 2026-12-22)
+
+All nine configurations meet all constraints (score 0). Values in ns.
+"CPU address budget" is how long after phi2 falls (at the pin) the CPU may
+take to drive A/VDA/VPA/RWB: 37.04 - slot setup - phi2 clock-to-pad. The
+datasheet allows tADS = 30 ns at 5 V; boards that are known to work have
+15.8-17.8 ns.
+
+| Board            | qclk period | in fall | in rise | slot setup | vwrite | vread | cpu_addr | CPU address budget |
+|------------------|------:|------:|------:|------:|------:|------:|------:|------:|
+| Micro-PET 3.0B   | 15.18 | 12.88 | 11.87 | 10.06 | 15.14 | 14.97 | 19.95 | 16.1 |
+| Micro-PET 3.1A   | 13.79 | 10.94 | 11.43 |  7.06 | 16.49 | 14.39 | 19.14 | 18.7 |
+| Ulti-PET 1.2A    | 15.24 | 13.41 | 13.65 |  9.84 | 15.15 | 14.46 | 19.80 | 16.6 |
+| Ulti-PET 1.3A    | 12.68 | 12.47 | 12.93 | 11.29 | 15.20 | 14.09 | 18.37 | 14.6 |
+| Ulti-PET 1.3A HDMI | 14.39 | 12.73 | 13.27 | 12.48 | 16.65 | 14.44 | 17.64 | 13.2 |
+| Ultra-CPU 1.4A   | 16.29 | 12.89 | 12.45 |  8.66 | 15.14 | 14.80 | 19.21 | 17.8 |
+| Ultra-CPU 2.0A   | 16.36 | 12.16 | 12.52 |  9.56 | 15.16 | 14.37 | 18.19 | 16.6 |
+| Ultra-CPU 2.1A   | 15.24 | 10.36 | 11.10 |  8.91 | 15.57 | 14.34 | 17.27 | 17.3 |
+| Ultra-CPU 3.0A   | 17.73 | 13.94 | 15.35 | 11.26 | 16.23 | 16.14 | 20.77 | 14.8 |
+
+Requirements: qclk 18.52, vread 17 [REQ]; the others are guards.
+
+Points to watch:
+
+- Ulti-PET 1.3A HDMI (13.2 ns), Ulti-PET 1.3A (14.6 ns) and Ultra-CPU 3.0A
+  (14.8 ns) give the CPU less address time than any board tested so far. If
+  one of them shows memory errors at full speed, look here first.
+- Ultra-CPU 3.0A: qclk slack 0.8 ns and vread 16.14 of 17 ns, the tightest of
+  all boards.
+- Micro-PET 3.1A and Ulti-PET 1.3A HDMI have the longest D -> VD write path
+  (16.5 / 16.7 ns, against 15.6 ns on the working 2.1a).
+- HDMI builds: the first build had no derived constraints for the HDMI PLL
+  clocks, because TS_dac_sync referenced qclk_grp. Fixed (TIG now FROM "FFS");
+  check after the rebuild that the PLL output clocks appear in the report.

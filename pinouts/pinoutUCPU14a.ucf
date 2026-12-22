@@ -199,7 +199,11 @@ TIMESPEC "TS_phi2" = PERIOD "phi2_grp" 74.07 ns HIGH 50%;
 # these two registers are the synchronizer. Not a timed path.
 INST "top_c/dac_comp/spi_done_s"	TNM = "dac_sync";
 INST "top_c/dac_comp/dma_last_s"	TNM = "dac_sync";
-TIMESPEC "TS_dac_sync" = FROM "qclk_grp" TO "dac_sync" TIG;
+# Source is FFS, not qclk_grp: a TNM that reaches a PLL/DCM (HDMI builds) gets
+# derived PERIOD constraints for the PLL outputs only if nothing but its own
+# PERIOD references it; FROM "qclk_grp" here blocked that (ngdbuild warning
+# "qclk_grp was distributed to a DCM but new TNM constraints were not derived").
+TIMESPEC "TS_dac_sync" = FROM "FFS" TO "dac_sync" TIG;
 
 #----------------------------------------------------------------------------
 # Output slew rate (section B, 2026-12-21)

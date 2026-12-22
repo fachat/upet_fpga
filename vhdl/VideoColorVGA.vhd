@@ -69,10 +69,7 @@ entity Video is
 	   
 	   reset : in std_logic
 	   );
-		attribute maxskew: string;
-		attribute maxskew of vid_out : signal is "4 ns";
-		attribute maxdelay: string;
-		attribute maxdelay of vid_out : signal is "5 ns";
+		-- MAXSKEW/MAXDELAY removed: timing is now in the UCF (PERIOD/OFFSET)
 end Video;
 
 architecture Behavioral of Video is

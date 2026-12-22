@@ -127,10 +127,6 @@ architecture Behavioral of ShellUltraHdmi is
 	signal v_out: std_logic_vector(5 downto 0);
 	signal dotclk0: std_logic;
 	
-	signal tmds_ck: std_logic;
-	signal tmds_d0: std_logic;
-	signal tmds_d1: std_logic;
-	signal tmds_d2: std_logic;
 	
 	component Top is
 		Generic (
@@ -247,12 +243,24 @@ architecture Behavioral of ShellUltraHdmi is
             b          : in  std_logic_vector(7 downto 0);
             h_out      : out std_logic_vector(9 downto 0);
             v_out      : out std_logic_vector(9 downto 0);
+            bypass     : in  std_logic;
+            bypass_val : in  std_logic_vector(7 downto 0);
+            clk_pix_in : in  std_logic;
+            clk_ser_in : in  std_logic;
             tmds_clk_p : out std_logic;
+            tmds_clk_n : out std_logic;
             tmds_d0_p  : out std_logic;
+            tmds_d0_n  : out std_logic;
             tmds_d1_p  : out std_logic;
-            tmds_d2_p  : out std_logic
+            tmds_d1_n  : out std_logic;
+            tmds_d2_p  : out std_logic;
+            tmds_d2_n  : out std_logic
         );
     end component;
+
+    -- static pin levels for VGA mode (bit order = HdmiConverter pin order)
+    signal vga_pins  : std_logic_vector(7 downto 0);
+    signal hdmi_hsync, hdmi_vsync, hdmi_bypass : std_logic;
 
     ---------------------------------------------------------------------------
     -- 720x480p60 timing constants
@@ -386,51 +394,49 @@ begin
         clk54      => q50m,
         reset_n    => nres,
         de         => de_s,
-        hsync      => not(vga_hsync),
-        vsync      => not(vga_vsync),
+        hsync      => hdmi_hsync,
+        vsync      => hdmi_vsync,
         r          => r_s,
         g          => g_s,
         b          => b_s,
         h_out      => h_cnt,
         v_out      => v_cnt,
-        tmds_clk_p => tmds_ck,
-        tmds_d0_p  => tmds_d0,
-        tmds_d1_p  => tmds_d1,
-        tmds_d2_p  => tmds_d2
+        bypass     => hdmi_bypass,
+        bypass_val => vga_pins,
+        clk_pix_in => '0',	-- HdmiPhy_s6 makes the clocks
+        clk_ser_in => '0',
+        -- driven by ODDR2 output registers, so no logic may follow
+        tmds_clk_p => hdmi_ck_p,
+        tmds_clk_n => hdmi_ck_n,
+        tmds_d0_p  => hdmi_d0_p,
+        tmds_d0_n  => hdmi_d0_n,
+        tmds_d1_p  => hdmi_d1_p,
+        tmds_d1_n  => hdmi_d1_n,
+        tmds_d2_p  => hdmi_d2_p,
+        tmds_d2_n  => hdmi_d2_n
     );
 
 	de_s <= dispen;
+	hdmi_hsync <= not(vga_hsync);
+	hdmi_vsync <= not(vga_vsync);
+	hdmi_bypass <= not(hdmi_mode);
 	
-    video_gen_p : process(dotclk0)
-    begin					  
-        -- Pixel colour: 8 SMPTE colour bars, 90 pixels wide each.
-		  if (rising_edge(dotclk0)) then
-				r_s <= v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4);
-				g_s <= v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2);
-				b_s <= v_out(1) & v_out(0) & v_out(1) & v_out(0) & v_out(1) & v_out(0) & v_out(1) & v_out(0);
+    -- Colour: Top's 6-bit pixel (2 bits per colour) expanded to 8 bits.
+    -- Registered once per pixel on the system clock: the falling q50m edge
+    -- where dotclk0 goes high, i.e. the same edge as the former
+    -- rising_edge(dotclk0), but without using dotclk0 as a clock.
+    video_gen_p : process(q50m)
+    begin
+		  if (falling_edge(q50m)) then
+				if (dotclk0 = '0') then
+					r_s <= v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4);
+					g_s <= v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2);
+					b_s <= v_out(1) & v_out(0) & v_out(1) & v_out(0) & v_out(1) & v_out(0) & v_out(1) & v_out(0);
+				end if;
         end if;
-	
-		if (hdmi_mode = '1') then
-			hdmi_ck_p <= tmds_ck;
-			hdmi_ck_n <= not(tmds_ck);
-
-			hdmi_d0_p <= tmds_d0;
-			hdmi_d0_n <= not(tmds_d0);
-			hdmi_d1_p <= tmds_d1;
-			hdmi_d1_n <= not(tmds_d1);
-			hdmi_d2_p <= tmds_d2;
-			hdmi_d2_n <= not(tmds_d2);
-		else
-			hdmi_ck_p <= vga_vsync;
-			hdmi_ck_n <= vga_hsync;
-
-			hdmi_d0_p <= v_out(1);
-			hdmi_d0_n <= v_out(0);
-			hdmi_d1_p <= v_out(3);
-			hdmi_d1_n <= v_out(2);
-			hdmi_d2_p <= v_out(5);
-			hdmi_d2_n <= v_out(4);
-		end if;
 	end process;
+
+	-- VGA mode on the HDMI pins: syncs and the 6 colour bits as levels
+	vga_pins <= v_out(4) & v_out(5) & v_out(2) & v_out(3) & v_out(0) & v_out(1) & vga_hsync & vga_vsync;
 
 end Behavioral;

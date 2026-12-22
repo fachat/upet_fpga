@@ -107,6 +107,11 @@ architecture Behavioral of DAC is
 	
 	signal irq_int: std_logic;
 	
+	-- spi_done and dma_last as seen by the phi2-clocked registers (see sync_p)
+	signal spi_done_s: std_logic;
+	signal dma_last_s: std_logic;
+	signal dma_last_sd: std_logic;	-- dma_last_s one phi2 later, for the IRQ edge
+	
 	signal rate_ce: std_logic;
 	signal spi_ce: std_logic;
 	signal mosi_ce: std_logic;
@@ -151,8 +156,13 @@ begin
 				dac_wp <= dac_wp + 1;
 				dma_req <= '0';
 				
-			elsif(not(dac_rp = dac_wp + 1)) then
-				-- request a new byte, but only if still active and not last one received already
+			elsif(not(dac_rp = dac_wp + 1) and not(dac_rp = dac_wp + 2)) then
+				-- request a new byte, but only if still active and not last one received already.
+				-- Keep room for two bytes: dma_req is only cleared on the first dma_ack,
+				-- and by then the slot arbiter in Top (VA_select, decided at cp10 from
+				-- dma_req of the previous slot) has already granted a second DAC slot.
+				-- So one request can deliver two bytes; with room for one only, the
+				-- write pointer ran over the read pointer and the buffer looked empty.
 				if (dma_active = '1' and dma_last = '0') then
 					dma_req <= '1';
 				end if;
@@ -224,7 +234,7 @@ begin
 				if (regsel(0) = '0') then
 					spi_buf(0) <= din;
 				else
-					spi_buf(0) <= din;
+					spi_buf(1) <= din;	-- was spi_buf(0); spi_msg sends spi_buf(1) for channel 1
 				end if;
 				spi_chan <= regsel(0);
 				spi_done <= '1';
@@ -255,7 +265,9 @@ begin
 					nldac <= '0';
 					spi_cnt <= spi_cnt + 1;
 				end if;
-				if (data_avail = '0') then
+				if (data_avail = '0' and dma_last = '1') then
+					-- buffer drained after the last fetch: DMA is done.
+					-- (An empty buffer before the last fetch is an underrun, not the end.)
 					spi_done <= '1';
 					dac_rp <= (others => '0');
 				end if;
@@ -320,15 +332,42 @@ begin
 			else '1';
 	
 	irq <= irq_int;
+	
+	-- Clock domain crossing qclk -> phi2.
+	-- spi_done and dma_last change on the qclk falling edge selected by
+	-- spi_ce/dma_ce (dotclk = "11"). That is the same qclk edge that makes
+	-- phi2 fall, so phi2-falling registers sampling them directly raced the
+	-- change (hold margin of a few tens of ps in the timing report), and
+	-- dma_active / dma_active_d could see different values.
+	-- Sample them once on the rising edge of phi2 instead (normally 37 ns after
+	-- the change; on CS/A bus cycles phi2 is not phase-locked to dotclk, so this
+	-- register is also the synchronizer) and use only these copies below.
+	-- In normal operation the phi2 logic sees the change at the next phi2
+	-- falling edge, as the old code did whenever it won the race; irq_int is
+	-- now set synchronously at that edge instead of asynchronously.
+	sync_p: process(reset, phi2)
+	begin
+		if (reset = '1') then
+			spi_done_s <= '0';
+			dma_last_s <= '0';
+		elsif (rising_edge(phi2)) then
+			spi_done_s <= spi_done;
+			dma_last_s <= dma_last;
+		end if;
+	end process;
 				
-	regw_p: process(reset, phi2, sel, regsel, rwb, spi_done, dma_last, dma_irqen, dma_active)
+	regw_p: process(reset, phi2, sel, regsel, rwb, spi_done_s, dma_last_s, dma_irqen, dma_active)
 	begin
 			
-		if (dma_irqen = '1' and dma_last = '1') then
-			irq_int <= '1';
-		elsif (falling_edge(phi2)) then
-		
-			if (reset = '1' or dma_irqen = '0' or (sel = '1' and rwb = '0' and regsel = "1111")) then
+		if (falling_edge(phi2)) then
+			dma_last_sd <= dma_last_s;
+			if (dma_irqen = '1' and dma_last_s = '1' and dma_last_sd = '0') then
+				-- set on the rising edge of dma_last only. As a level, dma_last is
+				-- still '1' when the ISR re-arms the DMA by writing R15 (it clears
+				-- only on the restart one phi2 later), so the set kept winning over
+				-- the clear and the IRQ stayed asserted, forcing a second ISR run.
+				irq_int <= '1';
+			elsif (reset = '1' or dma_irqen = '0' or (sel = '1' and rwb = '0' and regsel = "1111")) then
 				-- write to register 15
 				irq_int <= '0';
 			end if;
@@ -339,12 +378,12 @@ begin
 		elsif (falling_edge(phi2)) then
 			dma_active_d <= dma_active;
 			--dma_load <= '0';
-			if (spi_done = '1') then
+			if (spi_done_s = '1') then
 				dma_active <= '0';
 			elsif (sel = '1' and rwb = '0' and regsel = "1111") then
 				-- write to register 15
 				dma_active <= din(0);
-				if (din(0) = '1' and dma_last = '1') then
+				if (din(0) = '1' and dma_last_s = '1') then
 					dma_active_d <= '0';
 				end if;
 			end if;
@@ -400,7 +439,7 @@ begin
 	end process;
 	
 	reqr_p: process(phi2, sel, rwb, regsel, dma_start, dma_len, dac_rate, dma_active, dma_channel, dma_stereo, dma_loop, dac_rp, dac_wp,
-				irq_int, dma_last, dma_irqen, spi_busy, spi_buf)
+				irq_int, dma_last_s, dma_irqen, spi_busy, spi_buf)
 	begin
 		dout <= (others => '0');
 		
@@ -434,7 +473,7 @@ begin
 			when "1110" =>		-- R14 status read only
 				dout(7) <= dma_active or spi_busy;
 				dout(6) <= irq_int;
-				dout(5) <= dma_last;
+				dout(5) <= dma_last_s;	-- same view of dma_last as irq_int
 				dout(3 downto 0) <= dac_wp - dac_rp;
 			when "1111" =>
 				dout(4) <= dma_irqen;

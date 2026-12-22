@@ -123,10 +123,7 @@ entity Top is
 	 );
 	 attribute system_jitter: string;
 	 attribute system_jitter of q50m: signal is "10 ps";
-	 attribute maxskew: string;
-	 attribute maxskew of q50m : signal is "3 ns";
-	 attribute maxdelay: string;
-	 attribute maxdelay of q50m : signal is "3 ns";
+	 -- MAXSKEW/MAXDELAY removed: timing is now in the UCF (PERIOD/OFFSET)
 end Top;
 
 architecture Behavioral of Top is
@@ -154,6 +151,7 @@ architecture Behavioral of Top is
 	signal ipl_is_load: std_logic;
 	signal ipl_is_flash: std_logic;
 	signal ipl_cnt: std_logic_vector(11 downto 0); -- 11-4: block address count, 3-0: SPI state count
+	signal ipl_va: std_logic_vector(7 downto 0);	-- ipl_cnt(11 downto 4), one qclk later (see ipl_va_p)
 	signal ipl_out: std_logic;	-- SPI output from IPL to flash
 	signal ipl_next: std_logic;	-- start next phase
 	
@@ -253,6 +251,7 @@ architecture Behavioral of Top is
 	signal vreq_dac: std_logic;
 	signal vreq_cpu: std_logic;
 	signal vreq_ipl: std_logic;
+	signal ipl_end: std_logic;	-- '1' on the qclk edge where ipl_p ends the IPL
 	
 	-- SPI
 	signal spi_dout : std_logic_vector(7 downto 0);
@@ -312,7 +311,8 @@ architecture Behavioral of Top is
 	   chold	: out std_logic;
 	   csetup	: out std_logic;
 	   
-	   dotclk	: out std_logic_vector(3 downto 0)	-- pixel clock for video
+	   dotclk	: out std_logic_vector(3 downto 0);	-- pixel clock for video
+	   cbus	: in std_logic		-- CPU accesses the CS/A bus: shorten cphi2
 	 );
 	end component;
 	   
@@ -506,7 +506,8 @@ begin
 	   cphi2_int,
 	   chold,
 	   csetup,
-	   dotclk
+	   dotclk,
+	   is_bus
 	);
 
 	dotclk0 <= dotclk(0);
@@ -514,8 +515,12 @@ begin
 	-- shorten bus phi2 a tad bit on write cycles, to keep bus hold time
 	-- for slightly slower devices.
 	--cphi2 <= cphi2_int and (chold or rwb or not(is_bus));
-	-- shorten bus phi2 a bit for all bus cycles, to keep bus hold times
-	cphi2 <= cphi2_int and (chold or not(is_bus));
+	-- shorten bus phi2 a bit for all bus cycles, to keep bus hold times.
+	-- This is now done inside the clock module from a registered sample of
+	-- is_bus (cshort). It was: cphi2 <= cphi2_int and (chold or not(is_bus));
+	-- which let glitches of the combinational is_bus decode through to the
+	-- CS/A bus clock (VIA timers miscounting, burn-in T1/T2/bogus tests).
+	cphi2 <= cphi2_int;
 	
 	reset <= not(nres);
 	
@@ -543,7 +548,15 @@ begin
  			elsif (is_cpu_trigger = '1') then
 				is_cpu <= '1';
 			elsif (is_valid_cycle = '0'
-					and hide_bogus = '1') then
+					and hide_bogus = '1'
+					and do_cpu = '0') then
+				-- release an internal (bogus) cycle early. Only while the CPU
+				-- waits (do_cpu = 0, phi2 held high): then VDA/VPA show the
+				-- pending cycle. With do_cpu = 1, phi2 falls on this very qclk
+				-- edge, so VDA/VPA still belong to the cycle that just ended,
+				-- and the next cycle (often a real fetch) was released at full
+				-- speed after every internal cycle (burn-in "fast bogus
+				-- cycles": 1 instead of 3 slow cycles per dex/bne loop).
 				is_cpu <= '1';
 			elsif (do_cpu = '1') then
 				is_cpu <= '0';
@@ -1067,7 +1080,6 @@ begin
 		nvramsel <= nvramsel_int;
 		nframsel <= nframsel_int;
 		
-		vreq_ipl <= ipl;
 		vreq_dac <= dac_dma_req;
 		
 		if (reset = '1') then
@@ -1145,7 +1157,7 @@ begin
 
 	
 	v_out_p2: process(q50m, memclk, VA_select, reset,
-			ipl_cnt, ca_in, ma_out, dac_dma_addr, va_out, VA_select_d)
+			ipl_va, ca_in, ma_out, dac_dma_addr, va_out, VA_select_d)
 	begin
 
 		-- keep VA, ramrwb etc stable one half qclk cycle after
@@ -1168,7 +1180,7 @@ begin
 			case (FA_select_d) is
 			when FRA_IPL =>
 				cpu_nbe <= '1';
-				A(7 downto 0) <= ipl_cnt(11 downto 4);
+				A(7 downto 0) <= ipl_va;
 				A(15 downto 8) <= ipl_addr(15 downto 8);
 				FA(18 downto 15) <= ipl_addr(18 downto 15);
 				FA(19) <= '0';
@@ -1182,7 +1194,7 @@ begin
 
 			case (VA_select_d) is
 			when VRA_IPL =>
-				VA(7 downto 0) <= ipl_cnt(11 downto 4);
+				VA(7 downto 0) <= ipl_va;
 				VA(18 downto 8) <= ipl_addr(18 downto 8);
 			when VRA_CPU =>
 				VA(7 downto 0) <= ca_in (7 downto 0);
@@ -1246,6 +1258,15 @@ begin
 	-- IPL logic
 	
 	ipl_is_load <= '1' when ipl_state = IPL_LOAD else '0';
+	
+	-- IPL RAM slots. The slot type is chosen on the same qclk edge (cp10,
+	-- dotclk = "11") on which ipl_p clears ipl at the end of IPL_LOAD, so with
+	-- vreq_ipl = ipl one more IPL slot followed. It wrote the SPI output,
+	-- by then no longer the boot image ($00), over the last boot byte
+	-- (VRAM $0FFFF, and Fast RAM on CPU_NBE boards). ipl_d, ipl_state_d and
+	-- ipl_next are registered at dotclk = "01", so they are stable here.
+	ipl_end <= '1' when ipl_d = '1' and ipl_state_d = IPL_LOAD and ipl_next = '1' else '0';
+	vreq_ipl <= ipl and not(ipl_end);
 	ipl_is_flash <= '1' when ipl_state = IPL_CMD or ipl_state = IPL_LOAD else '0';
 
 	ipl_p: process(q50m, dotclk, reset, ipl, ipl_d)
@@ -1285,6 +1306,24 @@ begin
 				end if;
 			when others =>
 			end case;
+		end if;
+	end process;
+	
+	-- IPL RAM address. ipl_cnt steps on the qclk edge where memclk falls
+	-- (dotclk = "11"), which is also where /RAMWE (ramrwb_int) and the RAM
+	-- selects are released at the end of each IPL write slot. Driving VA/A
+	-- straight from ipl_cnt changed the address only ~0.5 ns after /RAMWE
+	-- went high at the pins (fast corner), so a byte step could write into
+	-- addresses passed while the bits settle. This copy changes one qclk
+	-- later (dotclk = "00"): 18.5 ns after /RAMWE goes high and still
+	-- 18.5 ns before it goes low again for the next slot. During each write
+	-- slot the RAM sees the same address as before.
+	ipl_va_p: process(reset, q50m, dotclk)
+	begin
+		if (reset = '1') then
+			ipl_va <= (others => '0');
+		elsif (falling_edge(q50m) and dotclk(1 downto 0) = "00") then
+			ipl_va <= ipl_cnt(11 downto 4);
 		end if;
 	end process;
 	

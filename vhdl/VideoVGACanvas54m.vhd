@@ -65,10 +65,7 @@ entity Canvas is
 		
 	   reset : in std_logic
 	   );
-	 attribute maxskew: string;
-	 attribute maxskew of x_addr : signal is "4 ns";
-	 attribute maxdelay: string;
-	 attribute maxdelay of x_addr : signal is "4 ns";
+	 -- MAXSKEW/MAXDELAY removed: timing is now in the UCF (PERIOD/OFFSET)
 
 end Canvas;
 

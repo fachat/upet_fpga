@@ -478,6 +478,10 @@ begin
 	iowin_int2 <= '0' when avalid = '0' 
 			else iowin_int;
 	
+	-- avalid gating: on internal CPU cycles (VDA=VPA=0) the bank latch holds
+	-- whatever was on D, which must not start a CS/A bus cycle. Without it, such
+	-- cycles selected the bus and slowed loops to the 1 MHz bus clock (checked
+	-- 2026-12-20 with the burn-in timer tests).
 	memsel_int <= '0' when avalid = '0' else
 			'1' when bank(7 downto 4) = "0001" or (low32k = '1' and low32k_memsel = '1') else
 			buswin;

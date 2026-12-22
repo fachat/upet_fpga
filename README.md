@@ -506,4 +506,7 @@ The "mkbins.sh" shell script then converts the output to a bin file that can be 
 
 Some notes on how the timing is generated etc can be found in the [theory file](Theory.md).
 
+The timing constraints, the timing fixes of December 2026 and postponed timing
+changes (registered I/O) are described in the [timing notes](TIMING.md).
+
 

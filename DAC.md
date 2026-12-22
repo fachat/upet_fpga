@@ -3,6 +3,8 @@
 
 The DAC feature is implemented by a MCP4802 digital-analog converter and provides analog or audio output.
 
+It is available on the FPGA-based boards: Micro-PET 3.x, Ultra-CPU from 1.3B, and Ulti-PET. The CPLD-based boards (Micro-PET 1.x and 2.x, Ultra-CPU up to 1.2B) do not have a DAC.
+
 ## Overview
 
 The MCP4802 is controlled by SPI, and is connected to the FPGA via dedicated SPI lines. This way it can be used independently from other SPI devices. The SPI protocol used is programmed into the FPGA. Using FPGA registers, data can either be sent directly to the DAC, or data can be automatically read from VRAM via DMA.
@@ -19,14 +21,16 @@ This is an overview on the register set. These are the memory locations seen by 
 - $e833 (59443): DMA block length low (7-0)
 - $e834 (59444): DMA block length mid (15-8)
 - $e835 (59445): DMA block length high (18-16)
-- $e836 (59446): DMA rate low (7-0), counted in 1/64 of the main clock (54 MHz)
-- $e837 (59447): DMA rate high (17-8)
+- $e836 (59446): DMA rate low (7-0), sample period in units of 64 main clock cycles (see "Sample rate" below)
+- $e837 (59447): DMA rate high (11-8)
 
 - $e83c (59452): Channel 0: Write: send new data byte to DAC (not when DMA is active); read: last byte sent to DAC
 - $e83d (59453): Channel 1: Write: send new data byte to DAC (not when DMA is active); read: last byte sent to DAC
+
+  Wait for status b7 (busy) to clear before the next direct write, otherwise the running SPI transfer is restarted.
 - $e83e (59454): Status (read only)
-  - b7: DMA is active (fetching & sending to DAC)
-  - b6: interrupt is active
+  - b7: busy: DMA is active (fetching & sending to DAC), or an SPI transfer is running
+  - b6: interrupt is active (cleared by writing the control register)
   - b5: DMA has fetched all bytes, but buffer is not empty yet and data being sent to the DAC
   - b4: -
   - b3-0: number of bytes in the DMA buffer
@@ -37,6 +41,24 @@ This is an overview on the register set. These are the memory locations seen by 
   - b1: DMA loop flag: if set, and full DMA block has been read, continue from the beginning
   - b0: DMA active: set to start DMA. Will be reset to 0 when DMA ends
 
+
+## Sample rate
+
+The rate counter runs from the 54 MHz main clock (Ultra-CPU). One sample (one byte, or one byte per channel in stereo) is sent every (16 * rate + 1) * 4 main clock cycles, so
+
+    sample rate = 54 MHz / (4 * (16 * rate + 1))  ~  843750 Hz / rate
+
+| rate | sample rate |
+|-----:|------------:|
+|   19 |    44408 Hz |
+|   38 |    22204 Hz |
+|   53 |    15919 Hz |
+|  105 |     8036 Hz |
+| 1000 |      844 Hz |
+
+The rate register is 12 bits wide (1-4095). An SPI transfer to the DAC takes about 41 counter steps per channel, so the rate must be at least 3 for mono and at least 6 for stereo / dual-mono; lower values cut the transfer short.
+
+Note: older test programs were written for earlier FPGA versions with a different main clock (e.g. rate 136 for 8 kHz); with the 54 MHz clock use the values above.
 
 ## Data format
 
@@ -69,6 +91,15 @@ Note that for stereo, CTRL.2 must be 1, and CTRL.3 must be 1
 ## Interrupt 
 
 When the DMA interrupt is enabled, the interrupt is triggered when the last byte of the defined DMA buffer has been read from memory into the 16 byte pipeline buffer. This enables the interrupt routine to re-set the data buffer address and size, and re-start the DMA with these values. So an uninterrupted data output can be achieved.
+
+The interrupt routine re-starts the DMA by writing the control register with b0 (active) set. This write also clears the interrupt. The interrupt is triggered once per block (on the transition to "last byte fetched"), so a single write to the control register is enough; the routine is not entered a second time for the same block.
+
+If the 16 byte buffer runs empty before the last byte has been fetched (e.g. if the interrupt routine re-starts too late), output pauses until new data arrives; the DMA only ends when the buffer is empty after the last fetch (and loop is not set).
+
+## Implementation notes
+
+- The buffer is filled through memory slots (see `TIMING.md`). One DMA request can be granted two memory slots, because the slot for the next cycle is chosen before the request is withdrawn. The DMA engine therefore only requests a new byte while at least two buffer entries are free.
+- The DMA engine and SPI shifter run on the main clock; the register interface runs on phi2. The "DMA done" and "last byte fetched" signals are re-sampled on the rising edge of phi2 before they are used by the registers and the interrupt.
 
 
 

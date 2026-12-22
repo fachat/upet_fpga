@@ -110,6 +110,7 @@ architecture Behavioral of DAC is
 	-- spi_done and dma_last as seen by the phi2-clocked registers (see sync_p)
 	signal spi_done_s: std_logic;
 	signal dma_last_s: std_logic;
+	signal dma_last_sd: std_logic;	-- dma_last_s one phi2 later, for the IRQ edge
 	
 	signal rate_ce: std_logic;
 	signal spi_ce: std_logic;
@@ -155,8 +156,13 @@ begin
 				dac_wp <= dac_wp + 1;
 				dma_req <= '0';
 				
-			elsif(not(dac_rp = dac_wp + 1)) then
-				-- request a new byte, but only if still active and not last one received already
+			elsif(not(dac_rp = dac_wp + 1) and not(dac_rp = dac_wp + 2)) then
+				-- request a new byte, but only if still active and not last one received already.
+				-- Keep room for two bytes: dma_req is only cleared on the first dma_ack,
+				-- and by then the slot arbiter in Top (VA_select, decided at cp10 from
+				-- dma_req of the previous slot) has already granted a second DAC slot.
+				-- So one request can deliver two bytes; with room for one only, the
+				-- write pointer ran over the read pointer and the buffer looked empty.
 				if (dma_active = '1' and dma_last = '0') then
 					dma_req <= '1';
 				end if;
@@ -228,7 +234,7 @@ begin
 				if (regsel(0) = '0') then
 					spi_buf(0) <= din;
 				else
-					spi_buf(0) <= din;
+					spi_buf(1) <= din;	-- was spi_buf(0); spi_msg sends spi_buf(1) for channel 1
 				end if;
 				spi_chan <= regsel(0);
 				spi_done <= '1';
@@ -259,7 +265,9 @@ begin
 					nldac <= '0';
 					spi_cnt <= spi_cnt + 1;
 				end if;
-				if (data_avail = '0') then
+				if (data_avail = '0' and dma_last = '1') then
+					-- buffer drained after the last fetch: DMA is done.
+					-- (An empty buffer before the last fetch is an underrun, not the end.)
 					spi_done <= '1';
 					dac_rp <= (others => '0');
 				end if;
@@ -352,8 +360,12 @@ begin
 	begin
 			
 		if (falling_edge(phi2)) then
-			if (dma_irqen = '1' and dma_last_s = '1') then
-				-- set has priority over clear, as with the former asynchronous set
+			dma_last_sd <= dma_last_s;
+			if (dma_irqen = '1' and dma_last_s = '1' and dma_last_sd = '0') then
+				-- set on the rising edge of dma_last only. As a level, dma_last is
+				-- still '1' when the ISR re-arms the DMA by writing R15 (it clears
+				-- only on the restart one phi2 later), so the set kept winning over
+				-- the clear and the IRQ stayed asserted, forcing a second ISR run.
 				irq_int <= '1';
 			elsif (reset = '1' or dma_irqen = '0' or (sel = '1' and rwb = '0' and regsel = "1111")) then
 				-- write to register 15

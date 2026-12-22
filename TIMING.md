@@ -203,5 +203,32 @@ Points to watch:
 - Micro-PET 3.1A and Ulti-PET 1.3A HDMI have the longest D -> VD write path
   (16.5 / 16.7 ns, against 15.6 ns on the working 2.1a).
 - HDMI builds: the first build had no derived constraints for the HDMI PLL
-  clocks, because TS_dac_sync referenced qclk_grp. Fixed (TIG now FROM "FFS");
-  check after the rebuild that the PLL output clocks appear in the report.
+  clocks, because TS_dac_sync referenced qclk_grp. Fixed (TIG now FROM "FFS").
+
+## HDMI output (Ulti-PET 1.3A HDMI, Ultra-CPU 3.0A)
+
+With the PLL clock constrained, the 3.0A rebuild showed that the former
+`HdmiConverter` could not work reliably: it did all of its work, including the
+TMDS encoding (~9 ns of logic), on a 270 MHz clock (3.7 ns), and it sampled
+the 54 MHz video signals on that clock with a PLL phase that was not
+compensated (~4 ns skew, hold violations of ~2.7 ns): 227 timing errors.
+
+New design (December 2026), see `sim/hdmi/README.md`:
+
+- PLL from the 54 MHz clock with BUFG feedback, so the new clocks are
+  phase-aligned with qclk: 27 MHz pixel clock, 135 MHz serial clock.
+- Video sampled once per pixel on the 27 MHz clock; the three TMDS encoders
+  run on it (37 ns per pixel instead of 3.7 ns).
+- 135 MHz: only a 10-bit shift register per channel, 2 bits per clock into
+  an ODDR2 per pin (270 Mbit/s). Each pin has its own ODDR2, so the pins stay
+  LVCMOS33 and need not be FPGA differential pairs.
+- VGA mode on the Ulti-PET 1.3A HDMI pins: the `bypass` input of the converter
+  drives static levels through the same ODDR2s.
+- Split into plain VHDL (`TmdsEncoder.vhd`, `HdmiConverter.vhd`) and the PHY
+  (`HdmiPhy_s6.vhd` for ISE, `HdmiPhy_generic.vhd` for GHDL or other FPGAs).
+  Tested in GHDL with both PHYs, the Spartan-6 one with the Xilinx UNISIM
+  models.
+- No UCF change: TS_qclk derives the 27 and 135 MHz PLL clocks itself.
+
+To check in the next HDMI build: the derived constraints for the two PLL
+clocks are met, and so are the paths between qclk and the 27 MHz clock.

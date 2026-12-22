@@ -235,6 +235,8 @@ proc add_source_files {} {
    xfile add "vhdl/ClockVGA13M.vhd"
    xfile add "vhdl/DAC.vhd"
    xfile add "vhdl/HdmiConverter.vhd"
+   xfile add "vhdl/HdmiPhy_s6.vhd"
+   xfile add "vhdl/TmdsEncoder.vhd"
    xfile add "vhdl/MapperPET.vhd"
    xfile add "vhdl/SPI.vhd"
    xfile add "vhdl/ShellUCPU30a.vhd"

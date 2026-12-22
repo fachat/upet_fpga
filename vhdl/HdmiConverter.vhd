@@ -1,335 +1,288 @@
 ----------------------------------------------------------------------------------
--- Module:      HdmiTestTop
--- Description: 720x480p60 HDMI TMDS encoder / serialiser.
---              Requires only a 54 MHz input clock; accepts pixel video signals
---              (de, hsync, vsync, r, g, b) from the caller and outputs the TMDS
---              serial stream.  Pixel position (h_out, v_out) is exported so
---              the caller can generate the correct video signals for each pixel.
+-- HdmiConverter: TMDS (DVI-compatible HDMI) output for the 27 MHz video of Top.
 --
--- Video format: 720x480p 59.94/60 Hz (CEA-861 format 2/3)
---   ModeLine: 27.00 720 736 798 858 480 489 495 525 -HSync -VSync
---   Pixel clock : 27 MHz
---   TMDS serial : 270 MHz  (10x pixel clock, generated internally by PLL)
+-- Pure VHDL. Everything FPGA-specific (PLL, global clock buffers, DDR output
+-- registers) is in the entity HdmiPhy, which comes in two versions:
+--   HdmiPhy_s6.vhd       Spartan-6: PLL_BASE, BUFG, ODDR2  (ISE builds)
+--   HdmiPhy_generic.vhd  plain VHDL, clocks from clk_pix_in / clk_ser_in
+--                        (GHDL, other FPGAs)
+-- A project includes exactly one of the two files.
 --
--- TMDS channel assignment (HDMI):
---   D0 = Blue  — carries VSYNC/HSYNC control codes during blanking
---   D1 = Green — carries 0/0 control codes during blanking
---   D2 = Red   — carries 0/0 control codes during blanking
+-- Clocks (all derived from the 54 MHz system clock, phase-aligned):
+--   clk_pix  27 MHz   pixel clock: input registers and TMDS encoders
+--   clk_ser 135 MHz   serial clock: 10 bits per pixel = 5 clocks x 2 bits (DDR)
 --
--- Target: Xilinx Spartan-6 (uses PLL_BASE and BUFG from UNISIM)
---         Differential outputs are driven by simple inversion; constrain
---         the pins to TMDS_33 I/O standard in the UCF file.
+-- Video inputs come from the 54 MHz domain of Top, where they change once
+-- per pixel (every second qclk). They are registered on clk_pix, so every
+-- pixel is sampled exactly once; the TMDS clock channel runs at 27 MHz.
+-- The encoders have a full pixel period (37 ns) for the encoding logic; the
+-- only logic at 135 MHz is a 10-bit shift register per channel.
+--
+-- bypass = '1' drives the eight output pins with the static levels in
+-- bypass_val instead (the Ulti-PET 1.3a HDMI board uses the same pins for
+-- analog VGA). bypass_val bit order is the same as the pin order:
+--   0 clk_p, 1 clk_n, 2 d0_p, 3 d0_n, 4 d1_p, 5 d1_n, 6 d2_p, 7 d2_n
+--
+-- TMDS channels: D0 = blue (carries hsync/vsync in blanking), D1 = green,
+-- D2 = red. The _n pins carry the inverted bit stream (pseudo-differential
+-- LVCMOS33 outputs, as on the boards).
+--
+-- h_out/v_out: pixel counters (720x480p60 totals 858 x 525), free-running in
+-- the pixel clock domain; kept for compatibility, not used for the timing.
 ----------------------------------------------------------------------------------
 library IEEE;
 use IEEE.STD_LOGIC_1164.ALL;
 use IEEE.NUMERIC_STD.ALL;
 
-library UNISIM;
-use UNISIM.VComponents.all;
-
 entity HdmiConverter is
-    Port (
-        clk54      : in  std_logic;   -- 54 MHz board clock
-        reset_n    : in  std_logic;   -- active-low reset
-        -- Video inputs (driven combinatorially by caller based on h_out/v_out)
-        de         : in  std_logic;                      -- data enable
-        hsync      : in  std_logic;                      -- horizontal sync
-        vsync      : in  std_logic;                      -- vertical sync
-        r          : in  std_logic_vector(7 downto 0);   -- red channel
-        g          : in  std_logic_vector(7 downto 0);   -- green channel
-        b          : in  std_logic_vector(7 downto 0);   -- blue channel
-		  
-        -- Pixel position outputs (for caller to generate video signals)
-        h_out      : out std_logic_vector(9 downto 0);   -- horizontal pixel index
-        v_out      : out std_logic_vector(9 downto 0);   -- vertical line index
-        -- TMDS differential outputs
-        tmds_clk_p : out std_logic;
-        tmds_d0_p  : out std_logic;
-        tmds_d1_p  : out std_logic;
-        tmds_d2_p  : out std_logic
-    );
+	port (
+		clk54      : in  std_logic;   -- 54 MHz system clock (q50m)
+		reset_n    : in  std_logic;   -- active-low reset
+		-- video inputs, 54 MHz domain, one value per pixel
+		de         : in  std_logic;
+		hsync      : in  std_logic;
+		vsync      : in  std_logic;
+		r          : in  std_logic_vector(7 downto 0);
+		g          : in  std_logic_vector(7 downto 0);
+		b          : in  std_logic_vector(7 downto 0);
+		h_out      : out std_logic_vector(9 downto 0);
+		v_out      : out std_logic_vector(9 downto 0);
+		-- static pin levels instead of TMDS (see above)
+		bypass     : in  std_logic := '0';
+		bypass_val : in  std_logic_vector(7 downto 0) := (others => '0');
+		-- clocks for HdmiPhy_generic only (27 and 135 MHz, aligned to clk54);
+		-- ignored by HdmiPhy_s6, which makes them with its PLL
+		clk_pix_in : in  std_logic := '0';
+		clk_ser_in : in  std_logic := '0';
+		-- TMDS outputs
+		tmds_clk_p : out std_logic;
+		tmds_clk_n : out std_logic;
+		tmds_d0_p  : out std_logic;
+		tmds_d0_n  : out std_logic;
+		tmds_d1_p  : out std_logic;
+		tmds_d1_n  : out std_logic;
+		tmds_d2_p  : out std_logic;
+		tmds_d2_n  : out std_logic
+	);
 end HdmiConverter;
 
 architecture Behavioral of HdmiConverter is
 
-    ---------------------------------------------------------------------------
-    -- 720x480p60 frame dimensions.
-    -- Only the total counts are needed here; the caller supplies timing signals.
-    --   H_TOTAL = H_DISPLAY(720) + H_FP(16) + H_SYNC_W(62) + H_BP(60) = 858
-    --   V_TOTAL = V_DISPLAY(480) + V_FP(9)  + V_SYNC_W(6)  + V_BP(30) = 525
-    ---------------------------------------------------------------------------
-    constant H_TOTAL   : integer := 858;
-    constant V_TOTAL   : integer := 525;
+	component HdmiPhy is
+		port (
+			clk54      : in  std_logic;
+			rst        : in  std_logic;
+			clk_pix_in : in  std_logic;
+			clk_ser_in : in  std_logic;
+			clk_pix    : out std_logic;
+			clk_ser    : out std_logic;
+			locked     : out std_logic;
+			d_rise     : in  std_logic_vector(7 downto 0);
+			d_fall     : in  std_logic_vector(7 downto 0);
+			pins       : out std_logic_vector(7 downto 0)
+		);
+	end component;
 
-    ---------------------------------------------------------------------------
-    -- PLL / clock signals
-    --   PLL input  : 54 MHz
-    --   VCO        : 54 * 10 = 540 MHz  (within Spartan-6 PLL VCO range 400-1000 MHz)
-    --   CLKOUT0/2  : 540 / 2 = 270 MHz  (10x pixel clock, TMDS serial clock)
-    ---------------------------------------------------------------------------
-    signal pll_fb      : std_logic;
-    signal pll_lock    : std_logic;
-    signal clk_ser_raw : std_logic;
-    signal clk_ser     : std_logic;   -- 270 MHz, global buffer
+	component TmdsEncoder is
+		port (
+			clk : in std_logic;
+			ce  : in std_logic;
+			rst : in std_logic;
+			de  : in std_logic;
+			c0  : in std_logic;
+			c1  : in std_logic;
+			d   : in std_logic_vector(7 downto 0);
+			q   : out std_logic_vector(9 downto 0)
+		);
+	end component;
 
-    signal reset       : std_logic;
+	constant H_TOTAL : integer := 858;
+	constant V_TOTAL : integer := 525;
 
-    ---------------------------------------------------------------------------
-    -- Video / serialiser state (all in the 270 MHz domain)
-    --   One pixel = 10 serial clock cycles  (270 / 27 = 10)
-    --   ser_cnt counts 0..9; at ser_cnt=9 the current pixel is encoded and
-    --   the counters advance to the next pixel.
-    ---------------------------------------------------------------------------
-    signal h_cnt   : integer range 0 to H_TOTAL  - 1;
-    signal v_cnt   : integer range 0 to V_TOTAL  - 1;
-    signal ser_cnt : integer range 0 to 9;
+	-- TMDS clock channel: five 0 then five 1 per pixel (q(0) first)
+	constant CLK_WORD : std_logic_vector(9 downto 0) := "1111100000";
 
-    signal sr_clk  : std_logic_vector(9 downto 0);
-    signal sr_d0   : std_logic_vector(9 downto 0);
-    signal sr_d1   : std_logic_vector(9 downto 0);
-    signal sr_d2   : std_logic_vector(9 downto 0);
+	type word_arr is array (0 to 3) of std_logic_vector(9 downto 0);
+	type sh_arr   is array (0 to 3) of std_logic_vector(7 downto 0);
 
-    -- TMDS running-disparity accumulators
-    signal rd_d0   : integer range -32 to 32;
-    signal rd_d1   : integer range -32 to 32;
-    signal rd_d2   : integer range -32 to 32;
+	signal reset   : std_logic;
+	signal clk_pix : std_logic;
+	signal clk_ser : std_logic;
+	signal locked  : std_logic;
+	signal rst_async : std_logic;
 
-    ---------------------------------------------------------------------------
-    -- TMDS helper functions (DVI 1.0 / HDMI 1.4 spec, Section 3.3)
-    ---------------------------------------------------------------------------
+	-- pixel domain
+	signal rst_p1, rst_pix : std_logic := '1';
+	signal de_r, hs_r, vs_r : std_logic := '0';
+	signal r_r, g_r, b_r : std_logic_vector(7 downto 0) := (others => '0');
+	signal byp_r   : std_logic := '0';
+	signal bypv_r  : std_logic_vector(7 downto 0) := (others => '0');
+	signal w0, w1, w2 : std_logic_vector(9 downto 0);
+	signal pix_tog : std_logic := '0';
+	signal h_cnt   : integer range 0 to H_TOTAL - 1 := 0;
+	signal v_cnt   : integer range 0 to V_TOTAL - 1 := 0;
 
-    -- Count set bits in a byte.
-    function count_ones(d : std_logic_vector(7 downto 0)) return integer is
-        variable n : integer := 0;
-    begin
-        for i in 0 to 7 loop
-            if d(i) = '1' then n := n + 1; end if;
-        end loop;
-        return n;
-    end function;
-
-    -- Return one of the four TMDS control tokens.
-    function control_code(c1 : std_logic; c0 : std_logic)
-            return std_logic_vector is
-    begin
-        if    c1 = '0' and c0 = '0' then return "1101010100";
-        elsif c1 = '0' and c0 = '1' then return "0010101011";
-        elsif c1 = '1' and c0 = '0' then return "0101010100";
-        else                              return "1010101011";
-        end if;
-    end function;
-
-    -- TMDS-encode one 8-bit data byte given the current running disparity.
-    function tmds_encode(d : std_logic_vector(7 downto 0); rd_in : integer)
-            return std_logic_vector is
-        variable qm      : std_logic_vector(8 downto 0);
-        variable code    : std_logic_vector(9 downto 0);
-        variable ones_d  : integer;
-        variable ones_q  : integer;
-        variable bal_q   : integer;
-    begin
-        -- Step 1: build the 9-bit transition-minimised intermediate value.
-        ones_d := count_ones(d);
-        qm(0)  := d(0);
-        if (ones_d > 4) or (ones_d = 4 and d(0) = '0') then
-            for i in 1 to 7 loop qm(i) := qm(i-1) xnor d(i); end loop;
-            qm(8) := '0';   -- XNOR
-        else
-            for i in 1 to 7 loop qm(i) := qm(i-1) xor  d(i); end loop;
-            qm(8) := '1';   -- XOR
-        end if;
-        -- Step 2: DC balance.
-        ones_q := 0;
-        for i in 0 to 7 loop
-            if qm(i) = '1' then ones_q := ones_q + 1; end if;
-        end loop;
-        bal_q := ones_q - (8 - ones_q);
-        if rd_in = 0 or ones_q = 4 then
-            code(9) := not qm(8);
-            code(8) := qm(8);
-            if qm(8) = '1' then
-                code(7 downto 0) := qm(7 downto 0);
-            else
-                code(7 downto 0) := not qm(7 downto 0);
-            end if;
-        elsif (rd_in > 0 and bal_q > 0) or (rd_in < 0 and bal_q < 0) then
-            code(9) := '1';
-            code(8) := qm(8);
-            code(7 downto 0) := not qm(7 downto 0);
-        else
-            code(9) := '0';
-            code(8) := qm(8);
-            code(7 downto 0) := qm(7 downto 0);
-        end if;
-        return code;
-    end function;
-
-    -- Compute the next running-disparity value after emitting 'code'.
-    -- During blanking (de='0') disparity is reset to 0.
-    function next_rd(rd_in : integer; code : std_logic_vector(9 downto 0);
-                     de : std_logic) return integer is
-        variable n  : integer := 0;
-        variable rd : integer;
-    begin
-        if de = '0' then return 0; end if;
-        for i in 0 to 9 loop
-            if code(i) = '1' then n := n + 1; end if;
-        end loop;
-        rd := rd_in + (n - (10 - n));
-        if    rd >  32 then return  32;
-        elsif rd < -32 then return -32;
-        else                return rd;
-        end if;
-    end function;
+	-- serial domain
+	signal rst_s1, rst_ser : std_logic := '1';
+	signal tog1, tog2 : std_logic := '0';
+	signal sh      : sh_arr := (others => (others => '0'));
+	signal bit_r   : std_logic_vector(3 downto 0) := (others => '0');	-- per channel, rising half
+	signal bit_f   : std_logic_vector(3 downto 0) := (others => '0');	-- per channel, falling half
+	signal d_rise  : std_logic_vector(7 downto 0) := (others => '0');
+	signal d_fall  : std_logic_vector(7 downto 0) := (others => '0');
+	signal pins    : std_logic_vector(7 downto 0);
 
 begin
 
-    reset <= not reset_n;
+	reset <= not reset_n;
 
-    -- Export pixel position so the caller can compute video signals.
-    h_out <= std_logic_vector(to_unsigned(h_cnt, 10));
-    v_out <= std_logic_vector(to_unsigned(v_cnt, 10));
+	phy: HdmiPhy port map (
+		clk54      => clk54,
+		rst        => reset,
+		clk_pix_in => clk_pix_in,
+		clk_ser_in => clk_ser_in,
+		clk_pix    => clk_pix,
+		clk_ser    => clk_ser,
+		locked     => locked,
+		d_rise     => d_rise,
+		d_fall     => d_fall,
+		pins       => pins
+	);
 
-    ---------------------------------------------------------------------------
-    -- PLL: 54 MHz → 270 MHz serial clock
-    --   CLKFBOUT_MULT=10, DIVCLK_DIVIDE=1 → VCO = 540 MHz
-    --   CLKOUT0_DIVIDE=2                  → 270 MHz
-    ---------------------------------------------------------------------------
-    pll_inst : PLL_BASE
-    generic map (
-        BANDWIDTH          => "OPTIMIZED",
-        CLKFBOUT_MULT      => 10,
-        CLKFBOUT_PHASE     => 0.0,
-        CLKIN_PERIOD       => 18.519,   -- 54 MHz
-        CLKOUT0_DIVIDE     => 2,        -- 270 MHz
-        CLKOUT0_DUTY_CYCLE => 0.5,
-        CLKOUT0_PHASE      => 0.0,
-        DIVCLK_DIVIDE      => 1,
-        REF_JITTER         => 0.010
-    )
-    port map (
-        CLKFBIN  => pll_fb,
-        CLKIN    => clk54,
-        RST      => reset,
-        CLKFBOUT => pll_fb,
-        CLKOUT0  => clk_ser_raw,
-        CLKOUT1  => open,
-        CLKOUT2  => open,
-        CLKOUT3  => open,
-        CLKOUT4  => open,
-        CLKOUT5  => open,
-        LOCKED   => pll_lock
-    );
+	rst_async <= reset or not locked;
 
-    -- Route the high-speed clock through a global buffer.
-    bufg_ser : BUFG
-    port map (I => clk_ser_raw, O => clk_ser);
+	---------------------------------------------------------------------------
+	-- pixel clock domain (27 MHz)
+	---------------------------------------------------------------------------
+	pix_rst_p: process(clk_pix, rst_async)
+	begin
+		if rst_async = '1' then
+			rst_p1  <= '1';
+			rst_pix <= '1';
+		elsif rising_edge(clk_pix) then
+			rst_p1  <= '0';
+			rst_pix <= rst_p1;
+		end if;
+	end process;
 
-    ---------------------------------------------------------------------------
-    -- Main process — runs entirely at 270 MHz
-    --
-    -- Pixel boundary:  every 10 serial clock cycles (ser_cnt 0..9)
-    -- At ser_cnt = 9 : encode the pixel at (h_cnt, v_cnt), load the shift
-    --                  registers, then advance h_cnt / v_cnt.
-    -- At ser_cnt = 0..8 : shift the registers right, serialising bits 1..9.
-    --                  Bit 0 of each 10-bit code is output on the load cycle
-    --                  (ser_cnt=9) via the bottom of the freshly loaded register.
-    --
-    -- Initialising ser_cnt=9 in reset ensures the very first active clock
-    -- immediately triggers a load, preventing stale data from being shifted out.
-    ---------------------------------------------------------------------------
-    main_p : process(clk_ser)
-        -- Pixel-domain variables (evaluated once per pixel at the load cycle)
-        variable code_d0  : std_logic_vector(9 downto 0);
-        variable code_d1  : std_logic_vector(9 downto 0);
-        variable code_d2  : std_logic_vector(9 downto 0);
-    begin
-        if rising_edge(clk_ser) then
-            if reset = '1' or pll_lock = '0' then
-                -- Hold everything in reset; start with ser_cnt=9 so the first
-                -- active cycle immediately executes the load path.
-                ser_cnt <= 9;
-                h_cnt   <= 0;
-                v_cnt   <= 0;
-                sr_clk  <= "1111100000";
-                sr_d0   <= control_code('0', '0');
-                sr_d1   <= control_code('0', '0');
-                sr_d2   <= control_code('0', '0');
-                rd_d0   <= 0;
-                rd_d1   <= 0;
-                rd_d2   <= 0;
+	-- sample the video inputs once per pixel (54 MHz -> 27 MHz)
+	pix_in_p: process(clk_pix)
+	begin
+		if rising_edge(clk_pix) then
+			de_r   <= de;
+			hs_r   <= hsync;
+			vs_r   <= vsync;
+			r_r    <= r;
+			g_r    <= g;
+			b_r    <= b;
+			byp_r  <= bypass;
+			bypv_r <= bypass_val;
+			pix_tog <= not pix_tog;
+		end if;
+	end process;
 
-            elsif ser_cnt = 9 then
-                ---------------------------------------------------------------
-                -- Load cycle: encode the pixel at the current position.
-                -- de/hsync/vsync/r/g/b are driven combinatorially by the
-                -- caller based on h_out/v_out and are stable by this edge.
-                ---------------------------------------------------------------
-                ser_cnt <= 0;
+	enc0: TmdsEncoder port map (clk => clk_pix, ce => '1', rst => rst_pix,
+		de => de_r, c0 => hs_r, c1 => vs_r, d => b_r, q => w0);
+	enc1: TmdsEncoder port map (clk => clk_pix, ce => '1', rst => rst_pix,
+		de => de_r, c0 => '0', c1 => '0', d => g_r, q => w1);
+	enc2: TmdsEncoder port map (clk => clk_pix, ce => '1', rst => rst_pix,
+		de => de_r, c0 => '0', c1 => '0', d => r_r, q => w2);
 
-                -- TMDS encoding.
-                if de = '1' then
-                    -- Active pixels: encode RGB data.
-                    -- D0 = Blue, D1 = Green, D2 = Red  (HDMI channel mapping).
-                    code_d0 := tmds_encode(b, rd_d0);
-                    code_d1 := tmds_encode(g, rd_d1);
-                    code_d2 := tmds_encode(r, rd_d2);
-                else
-                    -- Blanking: carry sync polarity in D0 control codes.
-                    code_d0 := control_code(vsync, hsync);
-                    code_d1 := control_code('0', '0');
-                    code_d2 := control_code('0', '0');
-                end if;
+	pos_p: process(clk_pix)
+	begin
+		if rising_edge(clk_pix) then
+			if rst_pix = '1' then
+				h_cnt <= 0;
+				v_cnt <= 0;
+			elsif h_cnt = H_TOTAL - 1 then
+				h_cnt <= 0;
+				if v_cnt = V_TOTAL - 1 then
+					v_cnt <= 0;
+				else
+					v_cnt <= v_cnt + 1;
+				end if;
+			else
+				h_cnt <= h_cnt + 1;
+			end if;
+		end if;
+	end process;
 
-                -- Load the TMDS clock channel (always "1111100000" = pixel clock).
-                sr_clk <= "1111100000";
-                sr_d0  <= code_d0;
-                sr_d1  <= code_d1;
-                sr_d2  <= code_d2;
+	h_out <= std_logic_vector(to_unsigned(h_cnt, 10));
+	v_out <= std_logic_vector(to_unsigned(v_cnt, 10));
 
-                -- Update running disparity.
-                rd_d0 <= next_rd(rd_d0, code_d0, de);
-                rd_d1 <= next_rd(rd_d1, code_d1, de);
-                rd_d2 <= next_rd(rd_d2, code_d2, de);
+	---------------------------------------------------------------------------
+	-- serial clock domain (135 MHz), 2 bits per clock
+	---------------------------------------------------------------------------
+	ser_rst_p: process(clk_ser, rst_async)
+	begin
+		if rst_async = '1' then
+			rst_s1  <= '1';
+			rst_ser <= '1';
+		elsif rising_edge(clk_ser) then
+			rst_s1  <= '0';
+			rst_ser <= rst_s1;
+		end if;
+	end process;
 
-                -- Advance pixel / line counters.
-                if (h_cnt = H_TOTAL - 1) then
-                    h_cnt <= 0;
-                    if (v_cnt = V_TOTAL - 1) then
-                        v_cnt <= 0;
-                    else
-                        v_cnt <= v_cnt + 1;
-                    end if;
-                else
-                    h_cnt <= h_cnt + 1;
-                end if;
+	ser_p: process(clk_ser)
+		variable words : word_arr;
+		variable load  : boolean;
+	begin
+		if rising_edge(clk_ser) then
+			-- pix_tog changes once per pixel; the first clk_ser edge after a
+			-- change (seen in tog1, not yet in tog2) loads the new words. The
+			-- words changed on the same clk_pix edge as pix_tog, at least one
+			-- clk_ser period earlier, so they are stable here.
+			tog1 <= pix_tog;
+			tog2 <= tog1;
+			load := tog1 /= tog2;
 
-            else
-                ---------------------------------------------------------------
-                -- Shift cycles: serialise bits 1..9.
-                ---------------------------------------------------------------
-                ser_cnt <= ser_cnt + 1;
-                sr_clk  <= '0' & sr_clk(9 downto 1);
-                sr_d0   <= '0' & sr_d0(9 downto 1);
-                sr_d1   <= '0' & sr_d1(9 downto 1);
-                sr_d2   <= '0' & sr_d2(9 downto 1);
-            end if;
-        end if;
-    end process;
+			words := (CLK_WORD, w0, w1, w2);
+			for ch in 0 to 3 loop
+				if rst_ser = '1' then
+					bit_r(ch) <= '0';
+					bit_f(ch) <= '0';
+					sh(ch)    <= (others => '0');
+				elsif load then
+					bit_r(ch) <= words(ch)(0);
+					bit_f(ch) <= words(ch)(1);
+					sh(ch)    <= words(ch)(9 downto 2);
+				else
+					bit_r(ch) <= sh(ch)(0);
+					bit_f(ch) <= sh(ch)(1);
+					sh(ch)    <= "00" & sh(ch)(7 downto 2);
+				end if;
+			end loop;
+		end if;
+	end process;
 
-    ---------------------------------------------------------------------------
-    -- TMDS differential outputs.
-    -- Bit 0 of each shift register is the current serial output bit.
-    -- The inverted signal drives the complementary pin of each LVDS pair.
-    -- Constrain both members of each pair to TMDS_33 in the UCF file.
-    ---------------------------------------------------------------------------
-    tmds_clk_p <= sr_clk(0);
---    tmds_clk_n <= not sr_clk(0);
-    tmds_d0_p  <= sr_d0(0);
---    tmds_d0_n  <= not sr_d0(0);
-    tmds_d1_p  <= sr_d1(0);
---    tmds_d1_n  <= not sr_d1(0);
-    tmds_d2_p  <= sr_d2(0);
---    tmds_d2_n  <= not sr_d2(0);
+	-- p pins carry the bit, n pins its inverse; bypass drives static levels
+	pin_p: process(clk_ser)
+	begin
+		if rising_edge(clk_ser) then
+			for ch in 0 to 3 loop
+				if byp_r = '1' then
+					d_rise(2*ch)   <= bypv_r(2*ch);
+					d_fall(2*ch)   <= bypv_r(2*ch);
+					d_rise(2*ch+1) <= bypv_r(2*ch+1);
+					d_fall(2*ch+1) <= bypv_r(2*ch+1);
+				else
+					d_rise(2*ch)   <= bit_r(ch);
+					d_fall(2*ch)   <= bit_f(ch);
+					d_rise(2*ch+1) <= not bit_r(ch);
+					d_fall(2*ch+1) <= not bit_f(ch);
+				end if;
+			end loop;
+		end if;
+	end process;
+
+	tmds_clk_p <= pins(0);
+	tmds_clk_n <= pins(1);
+	tmds_d0_p  <= pins(2);
+	tmds_d0_n  <= pins(3);
+	tmds_d1_p  <= pins(4);
+	tmds_d1_n  <= pins(5);
+	tmds_d2_p  <= pins(6);
+	tmds_d2_n  <= pins(7);
 
 end Behavioral;

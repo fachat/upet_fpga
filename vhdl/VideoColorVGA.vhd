@@ -619,7 +619,8 @@ begin
 	sr_fetch_int <= sr_window and fetch_int;
 
 	fetch_p: process(chr_fetch_int, pxl_fetch_int, attr_fetch_int, crom_fetch_int, qclk,
-						spr_vmem_fetch, dotclk, h_phase0, h_phase1, h_phase2, h_phase3, spr_vmem_req)
+						spr_vmem_fetch, dotclk, h_phase0, h_phase1, h_phase2, h_phase3, spr_vmem_req,
+						fetch_int, mode_bitmap, mode_attrib, mode_extended)
 	begin
 		-- video access?
 			vid_fetch <= chr_fetch_int 
@@ -628,9 +629,24 @@ begin
 							or spr_vmem_fetch
 							;
 
-			-- request a video memory fetch
+			-- Request a video memory slot for the next access, only if that
+			-- access will really fetch (same conditions as chr_/attr_/pxl_fetch_int):
+			--   h_phase0 -> chr_window  (phase1): character index, not in bitmap mode
+			--   h_phase1 -> attr_window (phase2): attribute, only with attributes / extended mode
+			--   h_phase2 -> pxl_window  (phase3): pixel / character ROM data
+			-- and all three only with fetch_int, i.e. screen enabled and, without
+			-- interlace, only on the rasterlines that fetch (rline_cnt0 = '0').
+			-- Formerly all three phases requested a slot on every rasterline, so
+			-- the CPU waited for slots that were not used (screen off, every other
+			-- line without interlace, unused char/attr slots).
+			-- rline_cnt0 only changes at h_zero, outside the fetch phases, so
+			-- request and fetch always agree within a slot; is_enable and the mode
+			-- bits change on register writes only.
 			vreq_video <= spr_vmem_req
-						or h_phase0 or h_phase1 or h_phase2 or h_phase2;
+						or (fetch_int and (
+							   (h_phase0 and not(mode_bitmap))
+							or (h_phase1 and (mode_attrib or mode_extended))
+							or h_phase2));
 	end process;
 	
 	-----------------------------------------------------------------------------
@@ -1557,10 +1573,14 @@ begin
 	end process;
 	
 	
-	reg9: process(phi2, CPU_D, crtc_sel, crtc_rs, crtc_rwb, crtc_is_data, regsel, reset) 
+	-- Reset is asynchronous: phi2 does not run while reset is active, so a
+	-- reset sampled on falling phi2 (as before) never took effect, and the
+	-- registers kept their power-up or pre-reset values until the ROM wrote
+	-- them. All reset values are constants (x_/y_default_offset are constant
+	-- outputs of the canvas).
+	reg9: process(phi2, reset)
 	begin
-		if (falling_edge(phi2)) then
- 		 if (reset = '1') then
+		if (reset = '1') then
 			mode_tv <= '0';
 			mode_60hz <= '0';
 			mode_out <= '0';
@@ -1620,7 +1640,8 @@ begin
 			irq_sprite_raster_en <= '0';
 			pal_sel <= '0';
 			reg_window_select <= x"00";
-		elsif(
+		elsif (falling_edge(phi2)) then
+		 if (
 				crtc_sel = '1'
 				and crtc_is_data = '1' 
 				and crtc_rwb = '0'

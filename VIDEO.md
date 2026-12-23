@@ -33,11 +33,13 @@ The following are the internal Viccy registers:
 
 - r1: HDISP: horizontal displayed - defines how many characters are displayed on a character row. (CRTC)
   - note: if upet compatibility (r32.7) is set, this is always for 40 columns even if in 80 column mode.
+  - note: the width of the display window is kept when switching between 40 and 80 columns with r8.7. If r32.7 is not set, a value of 40 written in 40 column mode reads back as 80 after switching to 80 columns.
 - r5: HDISP_MM: if registers are memory-mapped (r32.6 = 1), same as r1.
 - r6: VDISP: vertial displayed - the number of character rows displayed in a frame (CRTC)
 - r8: MODE: mode register
   - bit 1-0: 
-    - 0x= normal display
+    - 00= normal display; every second rasterline stays dark, including border and sprites
+    - 01= as 11, but every second rasterline stays dark
     - 10= interlace (show every scanline twice, i.e. r9 is effectivly twice its value)
     - 11= double vertical resolution
   - bit 4: if set in addition to TV timing, use sync timing for real PET monitor
@@ -46,7 +48,7 @@ The following are the internal Viccy registers:
   - bit 7: if set, use 80 columns instead of 40 columns (doubles pixel clock)
   Note: if upet compat mode is set, bits 4-7 are not modified on writes
 - r9: CHEIGHT: (bits 3-0) scan lines per character - 1 (CRTC)
-  - note: in upet compat mode, also sets vertical position (r45)
+  - note: in upet compat mode, also sets the vertical position (r39): to 80 for values 0-7, and to 60 for values from 8. Values above 8 are limited to 8 (9 scan lines)
 - r10: CRSR_STRT: cursor start scan line:  (CRTC)
   - bits 4-0: number of scan line where reverse video cursor starts (0=top)
   - bits 6-5: 
@@ -73,11 +75,11 @@ The following are the internal Viccy registers:
 - r23: CHR_VDISP: character displayed vertical: number of scan lines -1 of the displayed part of a character (VDC)
 - r24: VSCRL: vertical smooth scroll (partly VDC, scroll similar to VIC-II)
   - bits 3-0: number of scan lines to scroll the screen up
-  - bit 4: RSEL: if set, extend upper and lower border 4 scanlines into the display window, or 8 scanlines if r9 > 7
+  - bit 4: RSEL: if set, extend upper and lower border by one character row each (r9 + 1 scan lines) into the display window. The size of the border does not depend on the smooth scroll value
   - bit 5: character blink rate - 0 blinks characters in 1/16th frame rate, 1 in 1/32th (VDC)
   - bit 6: reverse screen - exchange foreground and background colours when set (VDC)
 - r25: HSCRL: horizontal smooth scroll (partly VDC, scroll similar to VIC-II)
-  - bits 3-0: number of pixels to shift the output to the right
+  - bits 2-0: number of pixels to shift the output to the right
   - bit 4: CSEL: if set, extend left border by 8 pixels and right border by 8 pixels
     - TODO: according to https://www.c64-wiki.de/wiki/VDC bit4=1 is 40 col mode
   - bit 5: unused (semigraphic mode (display the last pixel of a char in the intercharacter spacing, instead of background))
@@ -92,7 +94,9 @@ The following are the internal Viccy registers:
 - r29: ULINE: underline scan line count (VDC)
 
 - r30: RLINE_L: read: rasterline counter low (bits 0-7); write: rasterline match value
-- r31: RLINE_H: read: rasterline counter high (bits 0-1); write: rasterline match value
+- r31: RLINE_H: read: rasterline counter high (bits 8-9); write: rasterline match value
+  - note: without interlace (r8.1 = 0), bit 0 of the match value is ignored, and the match is at the odd rasterline of the pair: both 80 and 81 match at rasterline 81. With interlace, the match is at the exact rasterline. With TV timing (r8.5), bit 0 is ignored too
+  - note: the counter starts above the visible area. The first visible rasterline is 18 of 625 at 50 Hz, and 44 of 525 at 60 Hz
 
 - r32: CTRL: control register
   - bit 0: attribute enable (VDC)
@@ -127,9 +131,10 @@ The following are the internal Viccy registers:
   - bit 6: hsync
 
 - r38: HPOS: horizontal position (in chars); replaces r2
-  - bit 0-6, defaults to 8 (on 54 MHz)
+  - bit 0-6, defaults to 9 (on 54 MHz), which centers a 640 pixel wide window
 - r39: VPOS: vertical position (in rasterlines) of start of raster screen; replaces r7
-  - bit 0-7, defaults to 80 (so 25 rows with 8 rasterlines/char are centered on screen); in upet compat mode, gets set when r9 is written
+  - bit 0-7, defaults to 80; in upet compat mode, gets set when r9 is written (see there)
+  - note: the display window starts at rasterline r39 + 1. With the default, 25 rows with 8 rasterlines/char are about centered at 60 Hz (37 lines above, 43 below the window), but are in the upper part of the screen at 50 Hz (63 lines above, 113 below)
 
 - r40: ALT1: alternate register control I
   - bit 0: if set, enable access to alternate r12/r13 video memory, r20/r21 attribute memory addresses, and r25 horizontal shift/border
@@ -174,8 +179,8 @@ Sprite registers (subject to change):
 - r65: Y coordinate sprite 0 (VIC-II)
   - note: Y coordinates are 2x2 pixels in non-double modes (r8.0/1 != "11"), except fine mode is set (r67.6)
 - r66: sprite 0 extra
-  - bit 1-0: bits 8-7 of sprite 0 X coordinate (80 cols/fine) / bit 0 only in 40 col modes
-  - bit 5-4: bits 8-7 of sprite 0 Y coordinate (double resolution/fine) / bit 4 only if non-double modes
+  - bit 1-0: bits 9-8 of sprite 0 X coordinate (80 cols/fine) / bit 0 only in 40 col modes
+  - bit 5-4: bits 9-8 of sprite 0 Y coordinate (double resolution/fine) / bit 4 only if non-double modes
   - note: X coordinates are 2 pixels wide in 40 column modes, except fine mode is set (r67.6)
   - note: Y coordinates are 2 pixel rows high in non-double-resolution modes (r8.0/1 != "11"), except fine mode is set (r67.6)
 - r67: sprite 0 control
@@ -185,7 +190,7 @@ Sprite registers (subject to change):
   - bit 3: Multicolour flag
   - bit 4: sprite data priority: if set high, raster overlays the sprite
   - bit 5: sprite border flag (if set, show sprite over border)
-  - bit 6: if set, use 80 col (X) / double resolution (Y) coordinates and pixel clock
+  - bit 6: if set, use 80 col (X) / double resolution (Y) coordinates, and the 80 col pixel clock (sprite pixels are one VGA pixel wide instead of two)
   - bit 7: if set, use the alternative palette for the sprite
 - r68-: SPRT_BASE_1: sprite 1 (when r63=4)
 - r72-: SPRT_BASE_2: sprite 2 (when r63=4)
@@ -535,8 +540,8 @@ Each sprite has a block of four registers (plus a separate colour register):
 - 1: Y coordinate sprite 0 (VIC-II)
   - note: Y coordinates are 2x2 pixels in non-double modes (r8.0/1 != "11"), except fine mode is set (r51.6)
 - 2: sprite 0 extra
-  - bit 1-0: bits 8-7 of sprite 0 X coordinate (80 cols/fine) / bit 0 only in 40 col modes
-  - bit 5-4: bits 8-7 of sprite 0 Y coordinate (double resolution/fine) / bit 4 only if non-double modes
+  - bit 1-0: bits 9-8 of sprite 0 X coordinate (80 cols/fine) / bit 0 only in 40 col modes
+  - bit 5-4: bits 9-8 of sprite 0 Y coordinate (double resolution/fine) / bit 4 only if non-double modes
 - 3: sprite 0 control
   - bit 0: enable
   - bit 1: X-expand
@@ -544,7 +549,7 @@ Each sprite has a block of four registers (plus a separate colour register):
   - bit 3: Multicolour flag
   - bit 4: sprite data priority: if set high, background overlays the sprite
   - bit 5: sprite border flag (if set, show sprite over border)
-  - bit 6: if set, use 80 col (X) / double resolution (Y) coordinates
+  - bit 6: if set, use 80 col (X) / double resolution (Y) coordinates, and sprite pixels that are one VGA pixel wide instead of two
 
 The registers 0, 1, and 2 determine the position of the sprite on the screen. As the VGA canvas size allows for finer positioning,
 both coordinates X and Y overflow bits from register 0 or 1 respectively to register 2.
@@ -556,8 +561,14 @@ The sprite data priority determines, as in the VIC-II, if the sprite displays ab
 The sprite border flag determines, if the sprite is being shown on top of the border - so, no need to "open borders" to get sprites in the border :-)
 
 In 40 column and single Y-resolution modes, the X and Y coordinates count two pixels in their respective direction in relation to the VGA zero coordinate.
-In 80 column mode the Y coordinate counts single VGA pixels. This can also be achieved in 40 columns by setting the "fine resolution" bit 6 in the control register 3.
+In 80 column mode the X coordinate counts single VGA pixels. This can also be achieved in 40 columns by setting the "fine resolution" bit 6 in the control register 3.
 In 25 (character) row mode, the screen shows 200 raster lines on top of 400 VGA raster lines. The raster lines "in between" are either not shown (dark) or show the same line again depending on r8.0/1. Therefore the Y coordinate also only counts in increments of two VGA rasterlines. In 50 row mode (r8.0/1 = "11"), 400 real rasterlines are shown with separate data - so the sprite Y coordinate also counts single VGA raster lines. This can also be achieved in 25 row mode by setting the "fine resolution" bit 6 in the control register 3.
+
+The mode at the time a coordinate register is written determines how it is counted. Changing the mode afterwards does not move the sprite, but the register reads back differently.
+
+The size of a sprite pixel does not depend on the 80 column or double resolution modes: it is two VGA pixels wide (one with the "fine resolution" bit set) and always two rasterlines high, each doubled by the X- and Y-expand bits.
+
+In VGA pixels, with the first visible pixel being 0, a sprite is displayed from X - 39 on (X - 40 with the "fine resolution" bit), and the display window from r38 * 8 - 33 on. Bit 0 of X only has an effect with the "fine resolution" bit set. Vertically, a sprite is displayed from rasterline Y + 2 on, and the display window from rasterline r39 + 1 on (see r30/r31). Bit 0 of Y is ignored, bit 0 of r39 is used instead.
 
 #### Sprite Mapping
 

@@ -367,10 +367,12 @@ begin
 			end if;
 
 		end if;
-		
-		x_default_offset_val	<= x_default_offset_5060;
-		y_default_offset_val	<= y_default_offset_5060;
 	end process;
+
+	-- constants, not registered: they are the reset values of hsync_pos and
+	-- vsync_pos in VideoColorVGA (asynchronous reset needs constant values)
+	x_default_offset_val	<= x_default_offset_5060;
+	y_default_offset_val	<= y_default_offset_5060;
 
 	-----------------------------------------------------------------------------
 	-- frame generation

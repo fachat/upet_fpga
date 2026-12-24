@@ -29,7 +29,7 @@ package mapper_tb_pkg is
 	type map_cfg_t is record
 		boot             : std_logic;
 		lowbank          : std_logic_vector(7 downto 0);
-		hibank           : std_logic_vector(3 downto 0);
+		hibank           : std_logic_vector(7 downto 0);
 		vidblock         : std_logic_vector(2 downto 0);
 		vsize            : std_logic_vector(1 downto 0);
 		wp_rom9          : std_logic;
@@ -45,11 +45,12 @@ package mapper_tb_pkg is
 		screenb0         : std_logic;
 		is8296           : std_logic;
 		isnocolmap       : std_logic;
+		ext_ram          : std_logic;	-- extended RAM banks $20-$2F (Ultra-CPU 3.0a)
 	end record;
 
 	constant CFG_DEFAULT : map_cfg_t := (
 		lowbank   => x"00",
-		hibank    => "0000",
+		hibank    => x"00",
 		vidblock  => "000",
 		vsize     => "00",
 		page9_map => x"00",
@@ -65,6 +66,7 @@ package mapper_tb_pkg is
 		vramsel : std_logic;
 		framsel : std_logic;
 		ra      : std_logic_vector(19 downto 8);
+		ublane  : std_logic;	-- upper byte lane (extended RAM)
 	end record;
 
 	-- Reference model.
@@ -76,7 +78,9 @@ package mapper_tb_pkg is
 	--   $00-$0f  Fast RAM page lowbank(3:0)   (framsel)
 	--   $10-$1f  Video RAM page lowbank(3:0)  (vramsel)
 	--   $20-$3f  CS/A bus                      (memsel, if LOW32K_BUS_ENABLED)
-	--   $40-$ff  nothing selected
+	--   $40-$4f  with ext_ram: Fast RAM upper byte page lowbank(3:0) (framsel, ublane)
+	--   $50-$5f  with ext_ram: Video RAM upper byte page lowbank(3:0) (vramsel, ublane)
+	--   $40-$ff  otherwise nothing selected
 	-- RA(18:15) is lowbank(3:0) in all cases, RA(19) is 0 for Fast RAM,
 	-- lowbank(4) for the bus (bus address bit 19), and 1 otherwise (Video RAM)
 	--
@@ -117,8 +121,11 @@ package body mapper_tb_pkg is
 		variable rom_area : boolean;	-- boot/ROM half of the 1M address space
 		variable low32k   : boolean;	-- low 32k of bank 0, mapped by lowbank
 		variable l_fram, l_vram, l_bus : boolean;
+		variable hi32k   : boolean;	-- upper 32k of bank 0, mapped by hibank
+		variable h_fram, h_vram, h_ext, h_ok : boolean;
 		variable ra      : unsigned(19 downto 8);
 		variable vb      : unsigned(2 downto 0);
+		variable ext     : boolean;	-- extended RAM bank $20-$2F (with ext_ram)
 	begin
 		valid := vda = '1' or vpa = '1';
 		b0    := bank = x"00";
@@ -179,7 +186,8 @@ package body mapper_tb_pkg is
 				-- lower 32k of bank 0: 32k page selected by lowbank
 				-- (also while booting, when the boot image in VRAM is used)
 				ra(18 downto 15) := unsigned(c.lowbank(3 downto 0));
-				if c.lowbank(7 downto 4) = "0000" then
+				if c.lowbank(7 downto 4) = "0000"
+				   or (c.ext_ram = '1' and c.lowbank(7 downto 4) = "0100") then
 					ra(19) := '0';
 				elsif LOW32K_BUS_ENABLED and c.lowbank(7 downto 5) = "001" then
 					ra(19) := c.lowbank(4);
@@ -192,7 +200,14 @@ package body mapper_tb_pkg is
 				elsif p9 then
 					ra(18 downto 15) := unsigned(c.page9_map(6 downto 3));
 				else
-					ra(18 downto 15) := unsigned(c.hibank);
+					-- hibank ($e80b): same values as lowbank
+					ra(18 downto 15) := unsigned(c.hibank(3 downto 0));
+					if c.hibank(7 downto 4) = "0000"
+					   or (c.ext_ram = '1' and c.hibank(7 downto 4) = "0100") then
+						ra(19) := '0';
+					else
+						ra(19) := '1';
+					end if;
 				end if;
 			elsif scrpeek and c.screenb0 = '1' and screen8 then
 				ra(19 downto 15) := "10001";		-- video bank window (8296 peek-through)
@@ -235,13 +250,27 @@ package body mapper_tb_pkg is
 		o.ra := std_logic_vector(ra);
 
 		-- upper 512k (VRAM / flash image) vs lower 512k (fast RAM); boot swaps them
-		rom_area := (bank(3) = '1') /= (c.boot = '1');
-
+		-- extended RAM banks: $20-$27 fast RAM, $28-$2F video RAM, never swapped
+		ext := c.ext_ram = '1' and bank(7 downto 4) = "0010";
+		if ext then
+			rom_area := bank(3) = '1';
+		else
+			rom_area := (bank(3) = '1') /= (c.boot = '1');
+		end if;
 		o.valid := sl(valid);
 
 		low32k := b0 and page(7) = '0' and c.boot = '0';
-		l_fram := c.lowbank(7 downto 4) = "0000";
-		l_vram := c.lowbank(7 downto 4) = "0001";
+		l_fram := c.lowbank(7 downto 4) = "0000" or (c.ext_ram = '1' and c.lowbank(7 downto 4) = "0100");
+		l_vram := c.lowbank(7 downto 4) = "0001" or (c.ext_ram = '1' and c.lowbank(7 downto 4) = "0101");
+		hi32k  := b0 and page(7) = '1' and c.boot = '0' and not m_on;
+		h_fram := c.hibank(7 downto 4) = "0000" or (c.ext_ram = '1' and c.hibank(7 downto 4) = "0100");
+		h_vram := c.hibank(7 downto 4) = "0001" or (c.ext_ram = '1' and c.hibank(7 downto 4) = "0101");
+		h_ext  := c.ext_ram = '1' and c.hibank(7 downto 5) = "010";
+		-- the hibank mapping does not apply where the screen window, I/O, a bus
+		-- window, the page 9 map or write protection take the access
+		h_ok   := not ((screenon and (screen8 or screen9)) or iowin_i or buswin or wprot or p9 or is_io);
+		o.ublane := sl(valid and (ext or (low32k and c.ext_ram = '1' and c.lowbank(7 downto 5) = "010")
+		                          or (hi32k and h_ext and h_ok)));
 		l_bus  := LOW32K_BUS_ENABLED and c.lowbank(7 downto 5) = "001";
 
 		if not valid then
@@ -249,7 +278,7 @@ package body mapper_tb_pkg is
 			o.framsel := '0';
 		else
 			o.vramsel := sl((b0 and screenon and (screen8 or screen9)) or (b0 and p9)
-			                or (low32k and l_vram) or rom_area);
+			                or (low32k and l_vram) or (hi32k and h_vram and h_ok) or rom_area);
 			if rom_area then
 				o.framsel := '0';
 			elsif not b0 then
@@ -262,6 +291,9 @@ package body mapper_tb_pkg is
 				o.framsel := '1';
 			elsif is_io then
 				o.framsel := '0';
+			elsif hi32k and c.hibank(7 downto 4) /= "0000" then
+				-- extended fast RAM page, or video RAM / unused page
+				o.framsel := sl(h_fram and h_ok);
 			else
 				o.framsel := '1';
 			end if;
@@ -290,7 +322,8 @@ package body mapper_tb_pkg is
 			& " io=" & bit_str(o.iosel)
 			& " iowin=" & bit_str(o.iowin)
 			& " mem=" & bit_str(o.memsel)
-			& " ff=" & bit_str(o.ffsel);
+			& " ff=" & bit_str(o.ffsel)
+			& " ub=" & bit_str(o.ublane);
 	end function;
 
 	function cfg_str(c : map_cfg_t) return string is
@@ -307,7 +340,8 @@ package body mapper_tb_pkg is
 			& " forceb0=" & bit_str(c.forceb0)
 			& " screenb0=" & bit_str(c.screenb0)
 			& " is8296=" & bit_str(c.is8296)
-			& " isnocolmap=" & bit_str(c.isnocolmap);
+			& " isnocolmap=" & bit_str(c.isnocolmap)
+			& " ext_ram=" & bit_str(c.ext_ram);
 	end function;
 
 end package body;

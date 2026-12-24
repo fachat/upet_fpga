@@ -15,7 +15,8 @@ The CPHA and CPOL bits in the control register can be used to select the require
 
 ## Register Set
 
-The SPI interface has four addresses, of which 3 are currently used:
+The SPI interface has three addresses, $e808-$e80a. ($e80b, its unused fourth address in
+older versions, is now the high 32k bank register, see [README.md](README.md).)
 
 - $e808 (59400): control register (read/write)
   - Bit 0-2: SPI device selection (write only)

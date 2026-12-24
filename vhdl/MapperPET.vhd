@@ -61,7 +61,7 @@ entity Mapper is
 	   
 	   boot: in std_logic;
 	   lowbank: in std_logic_vector(7 downto 0);
-	   hibank: in std_logic_vector(3 downto 0);
+	   hibank: in std_logic_vector(7 downto 0);
 	   vidblock: in std_logic_vector(2 downto 0);
 	   vsize: in std_logic_vector(1 downto 0);	-- 0=1k, 1=2k, 2=4k, 3=8k
 		
@@ -88,7 +88,15 @@ entity Mapper is
 		-- don't map colour video at $8800-$8fff (mostly for 8296)
 	   isnocolmap: in std_logic;
 		
-	   dbgout: out std_logic
+	   dbgout: out std_logic;
+
+	   -- extended RAM (Ultra-CPU 3.0a, 16-bit wide RAM chips):
+	   -- ext_ram = '1' maps CPU banks $20-$2F to the upper byte lane of the
+	   -- RAM chips: $20-$27 fast RAM upper byte, $28-$2F video RAM upper
+	   -- byte. ublane = '1' for such an access. ext_ram = '0' (all other
+	   -- boards): banks $20-$2F mirror $00-$0F as before, ublane = '0'.
+	   ext_ram: in std_logic := '0';
+	   ublane: out std_logic
 	);
 end Mapper;
 
@@ -104,6 +112,13 @@ architecture Behavioral of Mapper is
 	signal low32k_vram: std_logic;
 	signal low32k_fram: std_logic;
 	signal low32k_memsel: std_logic;
+	signal low32k_ext: std_logic;	-- lowbank $40-$5f: extended RAM (upper byte)
+	-- upper 32k of bank 0, mapped by hibank (same values as lowbank)
+	signal hi32k: std_logic;	-- access to the hibank-mapped part of $8000-$ffff
+	signal hi32k_fram: std_logic;
+	signal hi32k_vram: std_logic;
+	signal hi32k_ext: std_logic;
+	signal hi32k_ok: std_logic;	-- not covered by screen, I/O, bus window, page 9 map or write protection
 	
 	signal c8296ram: std_logic;
 	signal isblockCtoF: std_logic;
@@ -142,6 +157,7 @@ architecture Behavioral of Mapper is
 	signal do_page9_map: std_logic;
 	
 	signal bank: std_logic_vector(7 downto 0);
+	signal is_ext: std_logic;
 	
 	function To_Std_Logic(L: BOOLEAN) return std_ulogic is
 	begin
@@ -192,10 +208,25 @@ begin
 	low64k <= '1' when bank = "00000000" else '0';
 	low32k <= '1' when low64k = '1' and A(15) = '0' and boot = '0' else '0';
 	
+	-- lowbank is the CPU address bits 22-15 of the 32k page:
 	-- first 512k is fram
-	low32k_fram <= '1' when lowbank(7 downto 4) = "0000" else '0';
+	-- with ext_ram, $40-$4f (CPU $200000-$27ffff) is the fram upper byte
+	low32k_fram <= '1' when lowbank(7 downto 4) = "0000"
+			or (ext_ram = '1' and lowbank(7 downto 4) = "0100") else '0';
 	-- 2nd 512k is vram
-	low32k_vram <= '1' when lowbank(7 downto 4) = "0001" else '0';
+	-- with ext_ram, $50-$5f (CPU $280000-$2fffff) is the vram upper byte
+	low32k_vram <= '1' when lowbank(7 downto 4) = "0001"
+			or (ext_ram = '1' and lowbank(7 downto 4) = "0101") else '0';
+	low32k_ext <= '1' when ext_ram = '1' and lowbank(7 downto 5) = "010" else '0';
+
+	-- upper 32k of bank 0 (non-8296 mode): hibank ($e80b) uses the same
+	-- values as lowbank; reset value $01 is the normal RAM at $008000
+	hi32k <= '1' when low64k = '1' and A(15) = '1' and boot = '0' and cfg_mp(7) = '0' else '0';
+	hi32k_fram <= '1' when hibank(7 downto 4) = "0000"
+			or (ext_ram = '1' and hibank(7 downto 4) = "0100") else '0';
+	hi32k_vram <= '1' when hibank(7 downto 4) = "0001"
+			or (ext_ram = '1' and hibank(7 downto 4) = "0101") else '0';
+	hi32k_ext <= '1' when ext_ram = '1' and hibank(7 downto 5) = "010" else '0';
 	-- 2nd MB is bus
 	low32k_memsel <= '0'; --'1' when lowbank(7 downto 5) = "001" else '0';
 	
@@ -264,7 +295,7 @@ begin
 	ra_p: process(page9_map, do_page9_map, A, screenon, isnocolmap, vidblock0, vidblock1, vidblock2, vidblock3, rwb, is8296,
 				cfg_mp, petio, isblock8, screen8, isblock9, isblocka, isblockb, isblockctof, bank,
 				low64k, lowbank,screenb0, hibank,scrpeek, wp_rom9, wp_roma, wp_romb, wp_rompet, iopeek, screen9,
-				low32k, low32k_fram, low32k_memsel)
+				low32k, low32k_fram, low32k_memsel, ext_ram)
 	begin
 
 		wprot <= '0';
@@ -327,10 +358,17 @@ begin
 						-- video bank
 						RA_int(19 downto 15) <= "10001";
 					else
-						-- mapped fram bank
+						-- mapped bank (hibank, same values as lowbank)
 						RA_int(18 downto 15) <= hibank(3 downto 0);
+						if (hibank(7 downto 4) = "0000"
+								or (ext_ram = '1' and hibank(7 downto 4) = "0100")) then
+							RA_int(19) <= '0';
+						else
+							RA_int(19) <= '1';
+						end if;
 						-- overwrite for page9_map ($9xxx)
 						if (do_page9_map = '1') then 
+							RA_int(19) <= bank(3);
 							RA_int(18 downto 15) <= page9_map(6 downto 3);
 						end if;
 					end if;
@@ -420,8 +458,21 @@ begin
 	RA_int(10 downto 8) <= 
 			A(10 downto 8);
 				
+	-- extended RAM banks $20-$2F (only with ext_ram): same physical address
+	-- as banks $00-$0F (RA from bank(3:0) and A), but the upper byte lane
+	is_ext <= '1' when ext_ram = '1' and bank(7 downto 4) = "0010" else '0';
+	-- also for the low 32k of bank 0 mapped to the extended RAM ($e802 = $40-$5f)
+	-- also for the upper 32k mapped to the extended RAM ($e80b = $40-$5f)
+	ublane <= '1' when avalid = '1' and (is_ext = '1' or (low32k = '1' and low32k_ext = '1')
+			or (hi32k = '1' and hi32k_ext = '1' and hi32k_ok = '1')) else '0';
+
+	hi32k_ok <= '0' when (screenon = '1' and screen = '1') or iowin_int = '1' or buswin = '1'
+			or wprot = '1' or do_page9_map = '1' or petio = '1' else '1';
+
 	--boota19 <= '1'; --bank(3) xor boot;
-	boota19 <= bank(3) xor boot;
+	-- boot swaps fast RAM and video RAM for the first 1M only; the extended
+	-- banks keep $20-$27 = fast RAM, $28-$2F = video RAM
+	boota19 <= bank(3) when is_ext = '1' else bank(3) xor boot;
 	
 	
 	-- VRAM is second 512k of CPU, plus 4k read/write-window on $008000 ($088000 in VRAM) if screenb0 is set
@@ -457,6 +508,7 @@ begin
 			'1' when (low64k = '1' and screenon = '1' and screen = '1') else
 			'1' when (low64k = '1' and do_page9_map = '1') else
 			'1' when (low32k = '1' and low32k_vram = '1') else
+			'1' when (hi32k = '1' and hi32k_vram = '1' and hi32k_ok = '1') else
 			boota19;
 
 	framsel_int <= '0' when avalid='0' or boota19 = '1' else	-- not in upper half of 1M address space (is vRAM; 4-7 are ignored, only 1M addr space)
@@ -467,7 +519,8 @@ begin
 					or do_page9_map ='1' else	-- not in screen window
 			'1' when c8296ram = '1' else	-- upper half mapped (except peek through)
 			'0' when petio = '1' else	-- not in I/O space
-			'1';
+			'1' when hi32k = '0' or hibank(7 downto 4) = "0000" else	-- fast RAM page (incl. 8K screen writes to $9xxx)
+			hi32k_fram and hi32k_ok;	-- extended fast RAM; not for video RAM or unused pages
 			
 	iosel_int <= '0' when avalid='0' 
 					or low64k = '0' 			-- not in lowest 64k

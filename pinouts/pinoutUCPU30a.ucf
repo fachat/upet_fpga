@@ -90,8 +90,8 @@ NET NVRAMSEL	LOC=P11 | IOSTANDARD = LVTTL;	# /RAMCS/M1
 NET RAMRWB	LOC=T9 | IOSTANDARD = LVTTL;	# /RAMWE
 
 NET NFRAMSEL	LOC=A7 | IOSTANDARD = LVTTL;	# /FRAMSEL
-NET NFRAMLB	LOC=B6 | IOSTANDARD = LVTTL;	# /FRAMSEL
-NET NFRAMUB	LOC=A6 | IOSTANDARD = LVTTL;	# /FRAMSEL
+NET NFRAMLB	LOC=B6 | IOSTANDARD = LVTTL;	# /FRAMLB
+NET NFRAMUB	LOC=A6 | IOSTANDARD = LVTTL;	# /FRAMUB
 
 NET GRAPHIC	LOC=A11 | IOSTANDARD = LVTTL | PULLUP;	# GRAPHIC
 NET PET_VSYNC	LOC=L4 | IOSTANDARD = LVTTL;	# PET_VSYNC
@@ -179,6 +179,11 @@ NET CPU_NBE		LOC=F5 | IOSTANDARD = LVTTL;
 INST "NFRAMSEL"					TNM = "ram_tnm";
 INST "NVRAMSEL"					TNM = "ram_tnm";
 INST "RAMRWB"						TNM = "ram_tnm";
+# byte selects (extended RAM): set at F2 together with the chip selects
+INST "NVLB"							TNM = "ram_tnm";
+INST "NVUB"							TNM = "ram_tnm";
+INST "NFRAMLB"						TNM = "ram_tnm";
+INST "NFRAMUB"						TNM = "ram_tnm";
 
 #############################################################################
 # Timing constraints - csa_ultracpu 3.0a
@@ -269,6 +274,10 @@ NET "D<*>"		SLEW = FAST;	# CPU data (read data to the CPU)
 NET "NVRAMSEL"	SLEW = FAST;	# /RAMCS
 NET "NFRAMSEL"	SLEW = FAST;	# /FRAMSEL
 NET "RAMRWB"	SLEW = FAST;	# /RAMWE
+NET "NVLB"		SLEW = FAST;	# video RAM /LB
+NET "NVUB"		SLEW = FAST;	# video RAM /UB
+NET "NFRAMLB"	SLEW = FAST;	# fast RAM /LB
+NET "NFRAMUB"	SLEW = FAST;	# fast RAM /UB
 NET "PHI2"		SLEW = FAST;	# CPU clock
 
 #----------------------------------------------------------------------------
@@ -282,7 +291,8 @@ TIMEGRP "cpu_in_all" = "cpu_in" "d_tnm";	# d_tnm = D<7:0>, see pin section
 NET "VA<*>"	TNM = "ram_addr";
 NET "FA<*>"	TNM = "ram_addr";
 NET "PHI2"	TNM = "phi2_pad";
-# ram_tnm = NFRAMSEL, NVRAMSEL, RAMRWB (above); vd_tnm = VD<7:0>, see pin section
+# ram_tnm = NFRAMSEL, NVRAMSEL, RAMRWB, NVLB, NVUB, NFRAMLB, NFRAMUB (above);
+# vd_tnm = VD<15:0>, see pin section
 
 #----------------------------------------------------------------------------
 # CPU inputs into the qclk domain  [GUARD]
@@ -304,6 +314,9 @@ TIMEGRP "cpu_in_all" OFFSET = IN 15.9 ns VALID 18 ns BEFORE "q50m" RISING;
 INST "top_c/nvramsel_int"	TNM = "slot_ffs";
 INST "top_c/nframsel_int"	TNM = "slot_ffs";
 INST "top_c/ramrwb_int"	TNM = "slot_ffs";
+# byte lane registers: bank byte (D) -> mapper -> lane, sampled at F2 like the selects
+INST "top_c/vhi_int"	TNM = "slot_ffs";
+INST "top_c/fhi_int"	TNM = "slot_ffs";
 TIMEGRP "cpu_in_all" OFFSET = IN 11.8 ns VALID 18 ns BEFORE "q50m" TIMEGRP "slot_ffs" FALLING;
 
 #----------------------------------------------------------------------------

@@ -39,7 +39,10 @@ entity Top is
 		HWID_H:       std_logic_vector(7 downto 0) := x"81";
 		HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"01";
 		HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02";
-		HAS_CPU_NBE:  std_logic:= '1'
+		HAS_CPU_NBE:  std_logic:= '1';
+		-- '1': 16-bit RAM chips with byte selects (Ultra-CPU 3.0a); CPU banks
+		-- $20-$27 = fast RAM upper byte, $28-$2F = video RAM upper byte
+		HAS_EXT_RAM:  std_logic:= '0'
 	);
     Port ( 
 	-- clock
@@ -116,7 +119,14 @@ entity Top is
 		spi_naudio : out std_logic;
 		spi_aclk : out std_logic;
 		spi_amosi : out std_logic;
-		nldac : out std_logic
+		nldac : out std_logic;
+
+	-- extended RAM (HAS_EXT_RAM = '1'); leave open on boards without it
+	   VDH : inout std_logic_vector (7 downto 0);	-- video RAM data, upper byte
+	   nvlb : out std_logic;	-- video RAM /LB
+	   nvub : out std_logic;	-- video RAM /UB
+	   nframlb : out std_logic;	-- fast RAM /LB
+	   nframub : out std_logic	-- fast RAM /UB
 				
 	-- debug
 		--dbg: in std_logic
@@ -207,13 +217,18 @@ architecture Behavioral of Top is
 	signal wp_romPET : std_logic;
 	signal is8296 : std_logic;
 	signal lowbank : std_logic_vector(7 downto 0);
-	signal hibank : std_logic_vector(3 downto 0);
+	signal hibank : std_logic_vector(7 downto 0);	-- $e80b high 32k bank
 	signal vidblock : std_logic_vector(2 downto 0);
 	signal is_user_reg: std_logic;
 	signal vsize : std_logic_vector(1 downto 0);
 	signal lockb0 : std_logic;
 	signal forceb0 : std_logic;
 	signal m_dbg_out: std_logic;
+	-- extended RAM byte lanes: mapper result, and the lane registered per slot
+	-- (at cp01, with /RAMCS and /FRAMSEL); '1' = upper byte lane
+	signal m_ublane: std_logic;
+	signal vhi_int: std_logic;
+	signal fhi_int: std_logic;
 	signal hide_bogus: std_logic;
 	
 	-- video
@@ -345,7 +360,7 @@ architecture Behavioral of Top is
 
 	   boot: in std_logic;
 	   lowbank: in std_logic_vector(7 downto 0);
-		hibank : in std_logic_vector(3 downto 0);
+		hibank : in std_logic_vector(7 downto 0);
 	   vidblock: in std_logic_vector(2 downto 0);
 	   vsize: in std_logic_vector(1 downto 0);	-- 0=1k, 1=2k, 2=4k, 3=8k
 		
@@ -366,7 +381,9 @@ architecture Behavioral of Top is
 	   screenb0: in std_logic;
 	   is8296: in std_logic;
 		isnocolmap: in std_logic;
-	   dbgout: out std_logic
+	   dbgout: out std_logic;
+	   ext_ram: in std_logic;
+	   ublane: out std_logic
 	  );
 	end component;
 	
@@ -650,7 +667,8 @@ begin
 	rwb_in <= rwb;
 	cd_in <= D;
 	ca_in <= A;
-	vd_in <= VD;
+	-- video RAM read data: upper byte lane for CPU accesses to $28-$2F
+	vd_in <= VDH when (HAS_EXT_RAM = '1' and vhi_int = '1') else VD;
 
 	mappy: Mapper
 	port map (
@@ -692,7 +710,9 @@ begin
 	   screenb0,
 		is8296,
 		isnocolmap,
-		m_dbg_out
+		m_dbg_out,
+		HAS_EXT_RAM,
+		m_ublane
 	);
 
 	forceb0 <= '1' when lockb0 = '1' and e = '1' else
@@ -874,8 +894,10 @@ begin
 	--spi_slowclk <= dotclk(2);
 	spi_slowclk <= clk1m;
 	
-	-- CPU access to SPI registers (only when register bank select = $ff)
-	spi_cs <= To_Std_Logic(sel0 = '1' and ca_in(3) = '1' and ca_in(2) = '0' and reg_bank_sel = x"ff");
+	-- CPU access to SPI registers $e808-$e80a (only when register bank select = $ff);
+	-- $e80b is the high 32k bank register
+	spi_cs <= To_Std_Logic(sel0 = '1' and ca_in(3) = '1' and ca_in(2) = '0'
+				and ca_in(1 downto 0) /= "11" and reg_bank_sel = x"ff");
 	
 	-- SPI serial data in - shared except IN3 for SD card
 	spi_in <= spi_in3 when spi_sel = "011" else
@@ -919,7 +941,7 @@ begin
 			wp_romPET <= '0';
 			is8296 <= '0';
 			lowbank <= (others => '0');
-			hibank <= "0001";
+			hibank <= x"01";
 			vidblock <= "010";
 			is_user_reg <= '0';
 			boot <= not(HAS_CPU_NBE);
@@ -939,6 +961,10 @@ begin
 				if (D = x"e8" or D = x"00" or D = x"fe" or D = x"ff") then
 					reg_bank_sel <= D;
 				end if;
+			elsif (ca_in(3 downto 0) = x"B" and reg_bank_sel = x"ff") then
+				-- $E80B: high 32k bank, CPU address bits 22-15 of the 32k page
+				-- mapped to $8000-$ffff of bank 0 (same values as $e802)
+				hibank <= D;
 			elsif (ca_in(3) = '0' and reg_bank_sel = x"ff") then
 				-- Write to $E801-$E807, only when register bank is $ff
 				case (ca_in(2 downto 0)) is
@@ -1043,6 +1069,9 @@ begin
 					when others =>
 						s0_d <= (others => '0');
 					end case;
+				elsif (ca_in(2 downto 0) = "011") then
+					-- $E80B: high 32k bank
+					s0_d <= hibank;
 				end if;
 			elsif (reg_bank_sel = x"e8") then
 				-- Bank $e8: return $e8 for the whole $e800-$e80f range
@@ -1085,6 +1114,8 @@ begin
 		if (reset = '1') then
 			VA_select <= VRA_NONE;
 			FA_select <= FRA_NONE;
+			vhi_int <= '0';
+			fhi_int <= '0';
 		elsif (falling_edge(q50m)) then 
 			if (cp10 = '1') then
 				-- at end of previous cycle we determine which type we have
@@ -1143,6 +1174,21 @@ begin
 				when others =>
 					nframsel_int <= '1';
 				end case;
+
+				-- byte lanes, set together with the chip selects and held until
+				-- the next slot's cp01 (so they never change while a chip is
+				-- selected). Upper lane only for CPU accesses to $20-$2F;
+				-- IPL, video, DAC and sprites always use the lower lane.
+				if (HAS_EXT_RAM = '1' and VA_select = VRA_CPU) then
+					vhi_int <= m_ublane;
+				else
+					vhi_int <= '0';
+				end if;
+				if (HAS_EXT_RAM = '1' and FA_select = FRA_CPU) then
+					fhi_int <= m_ublane;
+				else
+					fhi_int <= '0';
+				end if;
 				
 			end if;
 
@@ -1211,11 +1257,26 @@ begin
 	end process;
 
 	ramrwb <= ramrwb_int; 
+
+	-- byte selects (active low). The fast RAM has both byte lanes on the CPU
+	-- data bus, so exactly one lane is enabled at any time.
+	nvlb    <= vhi_int;
+	nvub    <= not(vhi_int);
+	nframlb <= fhi_int;
+	nframub <= not(fhi_int);
 	
 			
 	-- data transfer between CPU data bus and video/memory data bus
-	vd_out_p: process(spi_dout, D, VA_select_d, ramrwb_int, m_vramsel_out)
+	vd_out_p: process(spi_dout, D, VA_select_d, FA_select_d, ramrwb_int, m_vramsel_out, vhi_int,
+			vd_in, rwb_in, phi2_int, spi_cs, vid_sel, vd_out, dac_sel, dac_dout, sel0, s0_d)
 	begin
+		-- upper byte of the video RAM data bus: CPU writes to $28-$2F only
+		if (HAS_EXT_RAM = '1' and VA_select_d = VRA_CPU and ramrwb_int = '0' and vhi_int = '1') then
+			VDH <= D;
+		else
+			VDH <= (others => 'Z');
+		end if;
+
 		case (VA_select_d) is
 		when VRA_CPU =>
 			if (ramrwb_int = '0') then

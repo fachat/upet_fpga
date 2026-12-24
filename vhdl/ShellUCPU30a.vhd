@@ -158,7 +158,8 @@ architecture Behavioral of ShellUltraHdmi is
 			HWID_L:       std_logic_vector(7 downto 0) := x"80";
 			HWID_H:       std_logic_vector(7 downto 0) := x"81";
 			HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"01";
-			HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02"
+			HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02";
+			HAS_EXT_RAM:  std_logic := '0'
 		);
     	Port ( 
 	-- clock
@@ -234,7 +235,14 @@ architecture Behavioral of ShellUltraHdmi is
 	   spi_naudio : out std_logic;
 	   spi_aclk : out std_logic;
 	   spi_amosi : out std_logic;
-	   nldac : out std_logic
+	   nldac : out std_logic;
+
+	-- extended RAM (HAS_EXT_RAM)
+	   VDH : inout std_logic_vector (7 downto 0);
+	   nvlb : out std_logic;
+	   nvub : out std_logic;
+	   nframlb : out std_logic;
+	   nframub : out std_logic
 				
 	 );
 	end component;
@@ -312,10 +320,8 @@ architecture Behavioral of ShellUltraHdmi is
 begin
 
     fa(14 downto 12) <= a(14 downto 12);
-    nvub <= '1';
-    nvlb <= '0';
-    nframub <= '1';
-    nframlb <= '0';
+    -- byte selects come from Top (HAS_EXT_RAM): lower lane = first 1M as on
+    -- the other boards, upper lane = CPU banks $20-$2F
     
     spi_flash <= '0' when spi_sela = '1' and spi_selb = '0' and spi_selc = '0' else '1';
     spi_nsel2 <= '0' when spi_sela = '0' and spi_selb = '1' and spi_selc = '0' else '1';
@@ -339,7 +345,8 @@ begin
 		HWID_L       => HWID_L,
 		HWID_H       => HWID_H,
 		HW_REV_MAJOR => HW_REV_MAJOR,
-		HW_REV_MINOR => HW_REV_MINOR
+		HW_REV_MINOR => HW_REV_MINOR,
+		HAS_EXT_RAM  => '1'
 	)
 	port map (
 	-- clock
@@ -415,7 +422,14 @@ begin
 	spi_naudio,
 	spi_aclk,
 	spi_amosi,
-	nldac
+	nldac,
+
+	-- extended RAM: upper byte of the video RAM data bus, byte selects
+	VD(15 downto 8),
+	nvlb,
+	nvub,
+	nframlb,
+	nframub
 	);
 
     hdmi : HdmiConverter

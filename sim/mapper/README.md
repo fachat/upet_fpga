@@ -7,7 +7,7 @@ current mapper behaviour before the mapper is changed to give a 65C02 access to 
 
 ```bash
 cd sim/mapper
-make test                  # all 16 groups, 200,000 random vectors (~5 s)
+make test                  # all 17 groups, 200,000 random vectors (~5 s)
 make test VECTORS=20000    # shorter random phase
 make test SEED=42          # different random sequence
 make wave                  # also writes out/mapper.ghw for GTKWave
@@ -25,7 +25,7 @@ Requires GHDL (tested with 4.1.0, mcode back end). Same flags as `sim/Makefile`.
 | File | Content |
 | --- | --- |
 | `mapper_tb_pkg.vhd` | Reference model `map_ref()` and formatting helpers |
-| `tb_mapper.vhd` | Bus-cycle driver, 16 test groups, random cross-check |
+| `tb_mapper.vhd` | Bus-cycle driver, 17 test groups, random cross-check |
 | `Makefile` | Build and run targets |
 
 ## How it works
@@ -41,7 +41,7 @@ loaded on the falling edge of phi2. In `Top.vhd`, `cfgld` is decoded from `$FFF0
 The testbench drives `cfgld` directly.
 
 Every cycle is checked against the reference model: RA(19:8) plus `framsel`, `vramsel`, `iosel`,
-`iowin`, `memsel`, `ffsel` and `is_valid_cycle`. The model is written as an address-decode
+`iowin`, `memsel`, `ffsel`, `is_valid_cycle` and `ublane`. The model is written as an address-decode
 specification, not as a copy of the RTL. Each group also checks hand-derived literal values for
 its feature, so the model is itself checked against the documented behaviour.
 
@@ -54,7 +54,7 @@ its feature, so the model is itself checked against the documented behaviour.
 | G03 | bank latch | All 256 banks: RA(19:16), `memsel` for $10-$1F, RAM/VRAM half; bank held while phi2 is high; latch transparent while phi2 is low |
 | G04 | forceb0 | All D values give bank 0; asserting forceb0 while phi2 is low clears the latch; no effect while phi2 is high; forceb0 x D x page sweep |
 | G05 | lowbank | All 256 values x all 128 lower pages x read/write: $00-$0F Fast RAM (RA19=0), $10-$1F Video RAM (RA19=1), $20-$3F CS/A bus (RA19=lowbank(4), see below), $40-$FF nothing; ignored outside bank 0 and in the upper 32K; also applies with forceb0, in 8296 mode and at boot (boot image from VRAM) |
-| G06 | hibank | All 16 values x all 128 upper pages; I/O page; ignored outside bank 0 |
+| G06 | hibank | All 256 values x all 128 upper pages x `ext_ram`: $0x Fast RAM, $1x Video RAM, with `ext_ram` $4x/$5x extended Fast/Video RAM (`ublane`), else nothing; RA(19); I/O page; screen window and write protection win over a hibank page; no effect in 8296 mode; ignored outside bank 0 |
 | G07 | 8296 register | Load protocol (cfgld, rwb, falling edge, independent of address); each bit 0-7 by literal value; all 256 values x upper pages x read/write, with and without screenb0 |
 | G08 | boot | Banks 0-15 x all pages: RAM and VRAM halves swap; I/O still selected; RA unchanged |
 | G09 | wp_rom9, wp_romA, wp_romB, wp_romPET | All 16 combinations x upper pages x read/write; no effect in the lower 32K, in bank 1 or in 8296 mode |
@@ -64,7 +64,8 @@ its feature, so the model is itself checked against the documented behaviour.
 | G13 | page9_map | All 256 values x $9000-$9FFF x screenb0 |
 | G14 | ffsel, iosel | Banks 0-3 x all pages |
 | G15 | is8296 | Has no effect inside the mapper |
-| G16 | everything | Random configuration, `cfg_mp` loads and ignored loads, bank, page, rwb, vda/vpa, forceb0 |
+| G16 | everything | Random configuration, `cfg_mp` loads and ignored loads, bank, page, rwb, vda/vpa, forceb0, `ext_ram`; banks $2x a quarter of the time |
+| G17 | ext_ram, ublane | Banks 0-63 x 16 pages x read/write x boot x `ext_ram`: with `ext_ram=1`, $20-$27 = Fast RAM upper lane, $28-$2F = Video RAM upper lane (`ublane=1`, not swapped by boot); with `ext_ram=0`, and for all other banks, `ublane=0` and the old mirroring; low 32k with lowbank $38-$67: $40-$4F Fast RAM upper lane, $50-$5F Video RAM upper lane (RA(19)=lowbank(4)), only with `ext_ram=1` and not while booting |
 
 ## Mutation check
 

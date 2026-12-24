@@ -39,7 +39,8 @@ the FPGA in the Micro-PET though.
 This is an overview on the address ranges and FPGA register set:
 
 - $e800-$e807: System control ports (built-in, see below)
-- $e808-$e80b: [SPI interface](SPI.md), built-in to the FPGA
+- $e808-$e80a: [SPI interface](SPI.md), built-in to the FPGA
+- $e80b: High 32k bank (system control port, built-in, see below)
 - $e80c-$e80f: BUS: I2C interface 
 - $e810-$e813: BUS: PET PIA 1 (directly in the Micro-PET)
 - $e818-$e81f: BUS: UART 1 for RS232
@@ -74,6 +75,7 @@ This is an overview on the register set:
 - $e805 (59397)  [video window map](#e805-59397-video-window)
 - $e806 (59398)  [page 9 map](#e806-59398-page9-map)
 - $e807 (59399)  [Video control](#e807-59399-video-control)
+- $e80b (59403)  [High32k bank](#e80b-59403-high32k-bank)
 
 ### $e800 (59392) Register Bank Select
 
@@ -148,7 +150,11 @@ Examples: Ulti-PET 1.3a = HWID $af21, HW_MAJOR $13, HW_MINOR $01; Ultra-CPU 3.0a
   - $00-$0f: one of the 16 32k pages of the 512k Fast RAM ($000000-$07ffff)
   - $10-$1f: one of the 16 32k pages of the 512k Video RAM ($080000-$0fffff)
   - $20-$3f: the CS/A bus memory (via memsel)
-  - $40-$ff: nothing mapped
+  - $40-$4f: Ultra-CPU 3.0A: one of the 16 32k pages of the extended Fast RAM ($200000-$27ffff)
+  - $50-$5f: Ultra-CPU 3.0A: one of the 16 32k pages of the extended Video RAM ($280000-$2fffff)
+  - $40-$ff: nothing mapped (other boards: all of them; 3.0A: $60-$ff)
+
+The value is the CPU address bits 22-15 of the page: page $41 is $208000-$20ffff.
 
 This allows re-mapping the lower 32k of bank 0, i.e. including stack and zeropage/direct page
 areas between multiple locations in fast or video RAM, or even bus memory.
@@ -157,6 +163,23 @@ back bits 4-7 as 0.
 
 Note: the bus mapping is prepared, but not yet enabled (`low32k_memsel` in MapperPET.vhd).
 For the bus, bits 0-4 select the 32k page in the 1MB bus address space (bit 4 as A19).
+
+### $e80b (59403) High32k Bank
+
+- Bit 0-7: number of the 32k page mapped into the upper 32k of bank 0, with the same values
+  as $e802 ($00-$0f Fast RAM, $10-$1f Video RAM, $40-$5f extended RAM on the Ultra-CPU 3.0A;
+  $20-$3f, the CS/A bus, is not enabled, like for $e802). Reset value: $01, i.e. the normal
+  RAM at $008000-$00ffff.
+
+The mapping covers $8000-$ffff of bank 0, except where something else takes the access:
+the I/O page $e8xx, the screen window at $8000, the page 9 map, the bus windows, and write
+protection ($e801), which still applies by address. In 8296 mode ($fff0 bit 7) the register
+has no effect. Mapping another page also replaces the ROM images and the CPU vectors, so
+code that changes $e80b must run in the low 32k, with interrupts disabled until the
+original page ($01) is mapped back.
+
+The register can be read back, and is only available in register bank $ff. Before this
+register existed, the upper 32k mapping was fixed at $01; $e80b was an unused SPI address.
 
 ### $e803 (59395) Speed Control
 
@@ -172,7 +195,8 @@ For the bus, bits 0-4 select the 32k page in the 1MB bus address space (bit 4 as
 
 The board uses all CPU banks between and including 0 and F, i.e. 1 MByte of RAM.
 The 1 MB CS/A bus is actually mapped into the CPU address space as banks $10-$1F, so
-all the memory is accessible.
+all the memory is accessible. The Ultra-CPU 3.0A has another 1 MB of RAM in banks $20-$2F,
+see the [memory map](#extended-ram-ultra-cpu-30a).
 
 To allow to use some boards that have space in bank 0 on the CS/A bus that should be used
 in bank 0 of the CPU, two windows of the CS/A bus can be mapped into bank 0 of the CPU:
@@ -347,6 +371,41 @@ upper 32k of bank 0 when the 8296 control register at $fff0 is set.
 
 
 ![MicroPET Typical memory map](images/mem-map.png)
+
+### Extended RAM (Ultra-CPU 3.0A)
+
+The Ultra-CPU 3.0A has 16 bit wide fast and video RAM chips (512k x 16, the same 19 address
+bits as the 8 bit chips on the other boards), with the byte selects /FRAMLB, /FRAMUB (fast
+RAM) and /RAMLB, /RAMUB (video RAM, pins NVLB and NVUB). The lower byte lane is the 1 MB described
+above. The upper byte lanes are another 1 MB, mapped above the CS/A bus window:
+
+    Video   +----+ $300000
+    RAM     |    |         VRAM upper byte
+    upper   |    |         banks $28-$2F
+    byte    +----+ $280000
+    Fast    |    |         FRAM upper byte
+    RAM     |    |         banks $20-$27
+    upper   +----+ $200000
+    byte    |    |         CS/A bus memory (/MEMSEL)
+            |    |         banks $10-$1F
+            +----+ $100000
+            |    |         lower byte lanes: FRAM banks $00-$07, VRAM banks $08-$0F
+            +----+ $000000
+
+- The extended RAM is plain CPU memory, reached with 24 bit addresses (long addressing,
+  the data bank register, or program code running there), or in the low 32k of bank 0 with
+  $e802 = $40-$5f, or in the upper 32k with $e80b = $40-$5f. It is not visible through the
+  video window or 8296 mappings, and video, sprites and DAC DMA only read the lower byte lane
+  of the video RAM.
+- The fast RAM has both byte lanes on the CPU data bus, so exactly one of /FRAMLB and /FRAMUB
+  is active. The video RAM has both lanes on the FPGA; the FPGA connects the upper lane
+  (VD8-15) to the CPU for accesses to banks $28-$2F. 16 bit video RAM accesses (to save
+  memory bandwidth) are not implemented.
+- The lanes are set with the chip selects (at F2) and held until the next slot's F2, so
+  they never change while a chip is selected.
+- In emulation mode with $e801 bit 0 set, the CPU is locked into bank 0 as usual.
+- On all other boards (generic `HAS_EXT_RAM = '0'` in `Top.vhd`), banks $20-$2F still
+  mirror banks $00-$0F, as before. Banks $30 and above mirror the lower banks on all boards.
 
 ### Init Map
 

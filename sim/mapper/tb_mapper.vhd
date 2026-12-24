@@ -17,6 +17,7 @@
 --   G06 hibank                   G14 ffsel / iosel
 --   G07 8296 config register     G15 is8296 input
 --   G08 boot                     G16 random cross-check against the model
+--   G17 extended RAM banks $20-$2F (ext_ram, ublane)
 --
 -- Generics:
 --   RANDOM_VECTORS  number of random cycles in G16
@@ -54,6 +55,7 @@ architecture sim of tb_mapper is
 	signal c      : map_cfg_t := CFG_DEFAULT;
 
 	signal o_valid, o_ffsel, o_iosel, o_iowin, o_memsel, o_vramsel, o_framsel, o_dbg : std_logic;
+	signal o_ublane : std_logic;
 	signal o_ra   : std_logic_vector(19 downto 8);
 
 begin
@@ -96,7 +98,9 @@ begin
 		screenb0       => c.screenb0,
 		is8296         => c.is8296,
 		isnocolmap     => c.isnocolmap,
-		dbgout         => o_dbg
+		dbgout         => o_dbg,
+		ext_ram        => c.ext_ram,
+		ublane         => o_ublane
 	);
 
 	-- qclk only appears in a sensitivity list of the mapper; keep it running anyway
@@ -153,6 +157,7 @@ begin
 		begin
 			o.valid := o_valid; o.ffsel := o_ffsel; o.iosel := o_iosel; o.iowin := o_iowin;
 			o.memsel := o_memsel; o.vramsel := o_vramsel; o.framsel := o_framsel; o.ra := o_ra;
+			o.ublane := o_ublane;
 			return o;
 		end function;
 
@@ -508,7 +513,7 @@ begin
 			-- lowbank does not affect the upper 32k of bank 0
 			cycle(x"00", x"A0");
 			check_model;
-			expect("lowbank ignored at $A000", o_ra(18 downto 15), cc.hibank);
+			expect("lowbank ignored at $A000", o_ra(18 downto 15), cc.hibank(3 downto 0));
 			expect("lowbank ignored at $A000: Fast RAM", o_framsel, '1');
 			-- still applies with forceb0 and a non-zero D
 			cc.forceb0 := '1';
@@ -536,23 +541,75 @@ begin
 
 		------------------------------------------------------------------
 		begin_group("G06 hibank");
-		do_reset;
-		for hb in 0 to 15 loop
-			cc.hibank := std_logic_vector(to_unsigned(hb, 4));
-			for p in 128 to 255 loop
-				cycle(x"00", pg(p));
+		-- $e80b, 8 bits, same values as $e802: $00-$0f fast RAM, $10-$1f video
+		-- RAM, with ext_ram $40-$4f / $50-$5f extended fast / video RAM, else nothing
+		for ext in 0 to 1 loop
+			do_reset;
+			cc.ext_ram := bit_of(ext, 0);
+			for hb in 0 to 255 loop
+				cc.hibank := pg(hb);
+				for p in 128 to 255 loop
+					cycle(x"00", pg(p));
+					check_model;
+					expect("hibank -> RA(18:15)", o_ra(18 downto 15), cc.hibank(3 downto 0));
+					if p = 16#E8# then
+						expect("I/O page not RAM", o_framsel, '0');
+						expect("I/O page not VRAM", o_vramsel, '0');
+						expect("I/O page selected", o_iosel, '1');
+						expect("I/O page lower lane", o_ublane, '0');
+					elsif hb < 16#10# then
+						expect("hibank $0x: fast RAM", o_framsel, '1');
+						expect("hibank $0x: not VRAM", o_vramsel, '0');
+						expect("hibank $0x: RA(19)=0", o_ra(19), '0');
+						expect("hibank $0x: lower lane", o_ublane, '0');
+					elsif hb < 16#20# then
+						expect("hibank $1x: video RAM", o_vramsel, '1');
+						expect("hibank $1x: not fast RAM", o_framsel, '0');
+						expect("hibank $1x: RA(19)=1", o_ra(19), '1');
+						expect("hibank $1x: lower lane", o_ublane, '0');
+					elsif ext = 1 and hb >= 16#40# and hb < 16#50# then
+						expect("hibank $4x: fast RAM", o_framsel, '1');
+						expect("hibank $4x: not VRAM", o_vramsel, '0');
+						expect("hibank $4x: RA(19)=0", o_ra(19), '0');
+						expect("hibank $4x: upper lane", o_ublane, '1');
+					elsif ext = 1 and hb >= 16#50# and hb < 16#60# then
+						expect("hibank $5x: video RAM", o_vramsel, '1');
+						expect("hibank $5x: not fast RAM", o_framsel, '0');
+						expect("hibank $5x: RA(19)=1", o_ra(19), '1');
+						expect("hibank $5x: upper lane", o_ublane, '1');
+					else
+						expect("hibank unused: not fast RAM", o_framsel, '0');
+						expect("hibank unused: not VRAM", o_vramsel, '0');
+						expect("hibank unused: lower lane", o_ublane, '0');
+					end if;
+				end loop;
+				cycle(x"02", x"C0");
 				check_model;
-				expect("hibank -> RA(18:15)", o_ra(18 downto 15), cc.hibank);
-				if p = 16#E8# then
-					expect("I/O page not RAM", o_framsel, '0');
-					expect("I/O page selected", o_iosel, '1');
-				else
-					expect("upper 32k read from fast RAM", o_framsel, '1');
-				end if;
+				expect("hibank ignored in bank 2", o_ra, "0010" & x"C0");
 			end loop;
-			cycle(x"02", x"C0");
+			-- screen window and write protection win over the hibank mapping
+			cc.hibank := x"53"; cc.screenb0 := '1'; cc.vsize := "00"; cc.wp_romPET := '1';
+			if ext = 1 then
+				cycle(x"00", x"80");
+				check_model;
+				expect("hibank $53: screen at $8000 in video bank", o_ra, x"880");
+				expect("hibank $53: screen lower lane", o_ublane, '0');
+				cycle(x"00", x"F0", '0');
+				check_model;
+				expect("hibank $53: protected write: no VRAM", o_vramsel, '0');
+				expect("hibank $53: protected write: no fast RAM", o_framsel, '0');
+				cycle(x"00", x"F0", '1');
+				check_model;
+				expect("hibank $53: read from extended VRAM", o_vramsel, '1');
+				expect("hibank $53: read upper lane", o_ublane, '1');
+			end if;
+			-- 8296 mode ignores hibank
+			cc.hibank := x"13"; cc.screenb0 := '0'; cc.wp_romPET := '0';
+			write_cfg(x"80");
+			cycle(x"00", x"C0");
 			check_model;
-			expect("hibank ignored in bank 2", o_ra, "0010" & x"C0");
+			expect("8296: hibank ignored, fast RAM", o_framsel, '1');
+			expect("8296: hibank ignored, not VRAM", o_vramsel, '0');
 		end loop;
 		end_group;
 
@@ -945,7 +1002,7 @@ begin
 							expect("page9_map w/o screenb0: RA(14:11)=A", o_ra(14 downto 11), pg(p)(6 downto 3));
 						end if;
 					else
-						expect("page9_map off: RA(18:15)=hibank", o_ra(18 downto 15), cc.hibank);
+						expect("page9_map off: RA(18:15)=hibank", o_ra(18 downto 15), cc.hibank(3 downto 0));
 					end if;
 				end loop;
 			end loop;
@@ -1004,7 +1061,7 @@ begin
 			if rnd(8) = 0 then
 				if rnd(8) = 0 then cc.boot := rbit; else cc.boot := '0'; end if;
 				cc.lowbank         := rslv(8);
-				cc.hibank          := rslv(4);
+				cc.hibank          := rslv(8);
 				cc.vidblock        := rslv(3);
 				cc.vsize           := rslv(2);
 				cc.wp_rom9         := rbit;
@@ -1020,6 +1077,7 @@ begin
 				cc.screenb0        := rbit;
 				cc.is8296          := rbit;
 				cc.isnocolmap      := rbit;
+				cc.ext_ram         := rbit;
 			end if;
 			-- 8296 register: load, or attempt a load that must be ignored
 			case rnd(32) is
@@ -1029,11 +1087,74 @@ begin
 				when others => null;
 			end case;
 			-- bank mostly 0 to exercise the mapping logic
-			if rnd(2) = 0 then
-				mcycle(x"00", rslv(8), rbit, rbit, rbit);
-			else
-				mcycle(rslv(8), rslv(8), rbit, rbit, rbit);
-			end if;
+			case rnd(4) is
+				when 0 | 1 => mcycle(x"00", rslv(8), rbit, rbit, rbit);
+				when 2     => mcycle("0010" & rslv(4), rslv(8), rbit, rbit, rbit);	-- extended RAM banks
+				when others => mcycle(rslv(8), rslv(8), rbit, rbit, rbit);
+			end case;
+		end loop;
+		end_group;
+
+
+		------------------------------------------------------------------
+		begin_group("G17 extended RAM banks $20-$2F");
+		for ext in 0 to 1 loop
+			for bt in 0 to 1 loop
+				do_reset;
+				cc.ext_ram := bit_of(ext, 0);
+				cc.boot := bit_of(bt, 0);
+				for b in 0 to 63 loop
+					for p in 0 to 15 loop
+						for rwi in 0 to 1 loop
+							mcycle(pg(b), pg(p * 16 + 3), bit_of(rwi, 0));
+							if b >= 16#20# and b <= 16#2F# and ext = 1 then
+								-- $20-$27 fast RAM upper byte, $28-$2F video RAM upper byte;
+								-- same RA as banks $00-$0F; boot does not swap them
+								expect("ext: ublane", o_ublane, '1');
+								expect("ext: RA", o_ra, pg(b)(3 downto 0) & pg(p * 16 + 3));
+								expect("ext: framsel", o_framsel, not pg(b)(3));
+								expect("ext: vramsel", o_vramsel, pg(b)(3));
+								expect("ext: no memsel", o_memsel, '0');
+							else
+								expect("no ublane", o_ublane, '0');
+							end if;
+							if b >= 16#20# and b <= 16#2F# and ext = 0 and b /= 0 then
+								-- without ext_ram: mirror of $00-$0F (incl. the boot swap)
+								expect("mirror: framsel", o_framsel, not (pg(b)(3) xor bit_of(bt, 0)));
+								expect("mirror: vramsel", o_vramsel, pg(b)(3) xor bit_of(bt, 0));
+							end if;
+						end loop;
+					end loop;
+				end loop;
+				-- invalid cycle: no ublane, no selects
+				mcycle(x"21", x"40", '1', '0', '0');
+				expect("ext: no ublane on invalid cycle", o_ublane, '0');
+
+				-- low 32k ($e802) pages $40-$5f: the same memory as banks $20-$2f
+				-- (lowbank = CPU address bits 22-15); not while booting
+				for lb in 16#38# to 16#67# loop
+					cc.lowbank := pg(lb);
+					for p in 0 to 7 loop
+						for rwi in 0 to 1 loop
+							mcycle(x"00", pg(p * 16 + 5), bit_of(rwi, 0));
+							expect("low32k: RA(18:8)", o_ra(18 downto 8), pg(lb)(3 downto 0) & pg(p * 16 + 5)(6 downto 0));
+							if ext = 1 and bt = 0 and lb >= 16#40# and lb <= 16#5F# then
+								expect("low32k ext: ublane", o_ublane, '1');
+								expect("low32k ext: RA(19)", o_ra(19), pg(lb)(4));
+								expect("low32k ext: framsel", o_framsel, not pg(lb)(4));
+								expect("low32k ext: vramsel", o_vramsel, pg(lb)(4));
+							else
+								expect("low32k: no ublane", o_ublane, '0');
+								if bt = 0 and lb >= 16#40# then
+									expect("low32k $40+ without ext: no framsel", o_framsel, '0');
+									expect("low32k $40+ without ext: no vramsel", o_vramsel, '0');
+								end if;
+							end if;
+						end loop;
+					end loop;
+				end loop;
+				cc.lowbank := x"00";
+			end loop;
 		end loop;
 		end_group;
 

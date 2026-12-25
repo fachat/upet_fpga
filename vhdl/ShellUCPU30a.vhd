@@ -132,8 +132,13 @@ entity ShellUltraHdmi is
 	   spi_amosi : out std_logic;
 	   nldac : out std_logic;
 	   
-	   i2c_sda : inout std_logic;
-	   i2c_scl : inout std_logic
+	-- I2C busses, open drain; numbers as in the control register of the
+	-- built-in I2C switch: 0 = keyboard/internal, 1 = UEXT, 2 = CS/A bus,
+	-- 3 = HDMI DDC (via the HDMI re-driver U3)
+	   i2c_sda : inout std_logic_vector(3 downto 0);
+	   i2c_scl : inout std_logic_vector(3 downto 0);
+	-- /RESET for an external I2C switch, open drain
+	   ni2c_rst : out std_logic
 	 );
 end ShellUltraHdmi;
 
@@ -159,7 +164,8 @@ architecture Behavioral of ShellUltraHdmi is
 			HWID_H:       std_logic_vector(7 downto 0) := x"81";
 			HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"01";
 			HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02";
-			HAS_EXT_RAM:  std_logic := '0'
+			HAS_EXT_RAM:  std_logic := '0';
+			HAS_I2C:      std_logic := '0'
 		);
     	Port ( 
 	-- clock
@@ -242,7 +248,17 @@ architecture Behavioral of ShellUltraHdmi is
 	   nvlb : out std_logic;
 	   nvub : out std_logic;
 	   nframlb : out std_logic;
-	   nframub : out std_logic
+	   nframub : out std_logic;
+
+	-- I2C busses (HAS_I2C)
+	   i2c_sda : inout std_logic_vector(3 downto 0);
+	   i2c_scl : inout std_logic_vector(3 downto 0);
+
+	-- HDMI hot plug detect
+	   hdmi_hpd : in std_logic;
+
+	-- reset for an external I2C switch
+	   ni2c_rst : out std_logic
 				
 	 );
 	end component;
@@ -346,7 +362,8 @@ begin
 		HWID_H       => HWID_H,
 		HW_REV_MAJOR => HW_REV_MAJOR,
 		HW_REV_MINOR => HW_REV_MINOR,
-		HAS_EXT_RAM  => '1'
+		HAS_EXT_RAM  => '1',
+		HAS_I2C      => '1'
 	)
 	port map (
 	-- clock
@@ -429,7 +446,17 @@ begin
 	nvlb,
 	nvub,
 	nframlb,
-	nframub
+	nframub,
+
+	-- I2C master at $e80c-$e80f, behind the I2C switch
+	i2c_sda,
+	i2c_scl,
+
+	-- readable in $e807 bit 4
+	hdmi_hpd_src,
+
+	-- write 1 to $e807 bit 4
+	ni2c_rst
 	);
 
     hdmi : HdmiConverter

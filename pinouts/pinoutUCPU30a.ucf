@@ -146,7 +146,8 @@ NET HDMI_D2_P           LOC=V8 | IOSTANDARD = LVCMOS33 | SLEW = FAST; # ROUT
 NET HDMI_CK_N 		LOC=T4 | IOSTANDARD = LVCMOS33 | SLEW = FAST; # HSYNC
 NET HDMI_CK_P      	LOC=V4 | IOSTANDARD = LVCMOS33 | SLEW = FAST; # VSYNC
 
-NET HDMI_HPD_SRC	LOC=K3;
+# hot plug detect from the HDMI re-driver U3, readable in $e807 bit 4
+NET HDMI_HPD_SRC	LOC=K3 | IOSTANDARD = LVTTL | PULLUP;
 
 #NET SPI_SELA		LOC=P38 | IOSTANDARD = LVTTL;	# SPISELA/CSO_B
 #NET SPI_SELB		LOC=P29 | IOSTANDARD = LVTTL;
@@ -164,8 +165,30 @@ NET SPI_IN1		LOC=R13 | IOSTANDARD = LVTTL; # | PULLUP;	# SPI_MISO/DIN
 
 NET SPI_IN3		LOC=E18 | IOSTANDARD = LVTTL | PULLUP;
 
-NET I2C_SDA		LOC=N4;
-NET I2C_SCL		LOC=L3;
+# I2C busses behind the built-in I2C switch (vhdl/tca9548a.vhd). Open drain,
+# 3.3 V only. The FPGA pull-ups (some 10 kOhm) only keep open lines from
+# floating; each bus needs its own pull-up resistors, see I2C.md.
+#
+# Bus 3: HDMI DDC, through the DDC switch of the HDMI re-driver U3
+NET I2C_SDA<3>		LOC=N4 | IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;
+NET I2C_SCL<3>		LOC=L3 | IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;
+# Busses 0-2 and the reset output: *** NO PINS ASSIGNED YET ***
+# Without a LOC, ISE puts them on any free pins, also on pins that are connected
+# to something else on the board. Set the LOCs before using the bit file.
+NET I2C_SDA<0>		LOC=H4;	# placeholder keyboard / internal
+NET I2C_SCL<0>		LOC=H3; # placeholder
+NET I2C_SDA<1>		LOC=L7;	# placeholder UEXT
+NET I2C_SCL<1>		LOC=K6; # placeholder
+NET I2C_SDA<2>		LOC=D3 | IOSTANDARD = LVTTL | SLEW = SLOW;	# CS/A bus
+NET I2C_SCL<2>		LOC=F4 | IOSTANDARD = LVTTL | SLEW = SLOW;
+NET NI2C_RST		LOC=G3;	# placeholder /RESET of an external I2C switch
+NET I2C_SDA<0>		IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;
+NET I2C_SCL<0>		IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;
+NET I2C_SDA<1>		IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;
+NET I2C_SCL<1>		IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;
+NET I2C_SDA<2>		IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;
+NET I2C_SCL<2>		IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;
+NET NI2C_RST		IOSTANDARD = LVTTL | SLEW = SLOW | PULLUP;	# open drain
 
 NET SPI_NAUDIO		LOC=U1 | IOSTANDARD = LVTTL;
 NET SPI_ACLK		LOC=T2 | IOSTANDARD = LVTTL;
@@ -247,6 +270,19 @@ INST "top_c/dac_comp/dma_last_s"	TNM = "dac_sync";
 # PERIOD references it; FROM "qclk_grp" here blocked that (ngdbuild warning
 # "qclk_grp was distributed to a DCM but new TNM constraints were not derived").
 TIMESPEC "TS_dac_sync" = FROM "FFS" TO "dac_sync" TIG;
+
+#----------------------------------------------------------------------------
+# I2C master and I2C switch (Top.vhd, i2c_g): own clock i2c_clk = qclk/3, 55.55 ns, made by a
+# register and put on a BUFG  [REQ]
+# If ngdbuild reports that net "top_c/i2c_clk" cannot be found, look up the
+# clock's name in the "Clock Information" table of ShellUltraHdmi.syr.
+NET "top_c/i2c_clk" TNM_NET = "i2c_grp";
+TIMESPEC "TS_i2c_clk" = PERIOD "i2c_grp" 55.55 ns HIGH 33%;
+# CPU register accesses: address, data and R/W are captured on falling phi2
+# together with a toggle bit. The toggle passes two synchronizer registers, so
+# the captured values are used at least one full i2c_clk period after they
+# changed, and they stay stable for the whole following 1 MHz bus cycle.
+TIMESPEC "TS_i2c_cdc" = FROM "phi2_grp" TO "i2c_grp" 40 ns DATAPATHONLY;
 
 #----------------------------------------------------------------------------
 # HDMI reset (HdmiConverter.vhd)

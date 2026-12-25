@@ -16,7 +16,8 @@ In these boards the FPGA sits between the 65816 CPU and the Video (Media) RAM. I
 the video RAM access it provides the timing and memory mapping and controls select signals
 for RAM directly connected to the CPU, a CS/A bus, and/or specific select signals
 for PET I/O chips. Also, it provides a DMA engine for DAC audio output, and an
-SPI interface for various other devices.
+SPI interface for various other devices. On the Ultra-CPU 3.0A it also has an 
+I2C interface for four I2C busses (keyboard, UEXT, CS/A bus and HDMI).
 
 ![Micro-PET architecture](images/upet-system-architecture.png)
 
@@ -41,7 +42,7 @@ This is an overview on the address ranges and FPGA register set:
 - $e800-$e807: System control ports (built-in, see below)
 - $e808-$e80a: [SPI interface](SPI.md), built-in to the FPGA
 - $e80b: High 32k bank (system control port, built-in, see below)
-- $e80c-$e80f: BUS: I2C interface 
+- $e80c-$e80f: BUS: [I2C interface](I2C.md); built-in to the FPGA on the Ultra-CPU 3.0A, with a switch for four I2C busses
 - $e810-$e813: BUS: PET PIA 1 (directly in the Micro-PET)
 - $e818-$e81f: BUS: UART 1 for RS232
 - $e820-$e823: BUS: PET PIA 2 (directly in the Micro-PET)
@@ -257,7 +258,10 @@ window at $9xxx.
 - Bit 1: set to 1 to force 80 column mode; 0= set 80 col mode from VICCY registers
 - Bit 2: 0= screen character memory in bank 0, 1= character memory only in video bank (see memory map)
 - Bit 3: 0= map char/colour RAM in $8xxx, 1= map only character memory
-- Bit 4: unused, must be 0
+- Bit 4: only on the Ultra-CPU 3.0A
+   - read: HDMI hot plug detect, 1= monitor connected (always 0 on other boards)
+   - write: 1= reset the [I2C switch](I2C.md#i2c-switch-ultra-cpu-30a), 0= no effect. The reset ends by itself after about 1.2 us.
+   - Note: when changing other bits with read-modify-write, clear bit 4 before writing the value back. Otherwise the I2C switch is reset when a monitor is connected.
 - Bit 6-5: video window size
    - 00 = 1k
    - 01 = 2k
@@ -541,6 +545,8 @@ The code contains three modules:
 - Top.vhd: glue logic and timing
 - Spi.vhd: SPI module
 - DAC.vhd: DAC module
+- cbmio/petio/pca9665_master.vhd: I2C module, from the cbmio repository (get it with "make clone"; only used for the Ultra-CPU 3.0A)
+- tca9548a.vhd: I2C switch, only used for the Ultra-CPU 3.0A
 - ShellUltra.vhd: outermost module for the Ultra-CPU and Ulti-PET
 - ShellUPet.vhd: outermost module for the Micro-PET
 

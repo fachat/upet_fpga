@@ -42,7 +42,11 @@ entity Top is
 		HAS_CPU_NBE:  std_logic:= '1';
 		-- '1': 16-bit RAM chips with byte selects (Ultra-CPU 3.0a); CPU banks
 		-- $20-$27 = fast RAM upper byte, $28-$2F = video RAM upper byte
-		HAS_EXT_RAM:  std_logic:= '0'
+		HAS_EXT_RAM:  std_logic:= '0';
+		-- '1': built-in I2C master (PCA9665 register model) at $e80c-$e80f;
+		-- '0': these addresses go to the CS/A bus. Needs vhdl/tca9548a.vhd and
+		-- cbmio/petio/pca9665_master.vhd in the project when '1'
+		HAS_I2C:      std_logic:= '0'
 	);
     Port ( 
 	-- clock
@@ -126,7 +130,20 @@ entity Top is
 	   nvlb : out std_logic;	-- video RAM /LB
 	   nvub : out std_logic;	-- video RAM /UB
 	   nframlb : out std_logic;	-- fast RAM /LB
-	   nframub : out std_logic	-- fast RAM /UB
+	   nframub : out std_logic;	-- fast RAM /UB
+
+	-- I2C busses behind the built-in I2C switch (HAS_I2C = '1'); leave open on
+	-- boards without it. Open drain
+	   i2c_sda : inout std_logic_vector(3 downto 0);
+	   i2c_scl : inout std_logic_vector(3 downto 0);
+
+	-- HDMI hot plug detect, '1' = monitor connected ($e807 bit 4); leave open
+	-- on boards without it
+	   hdmi_hpd : in std_logic := '0';
+
+	-- /RESET of an external I2C switch (TCA9548A), open drain. Low during a
+	-- system reset, and for about 1.2 us after writing 1 to $e807 bit 4
+	   ni2c_rst : out std_logic
 				
 	-- debug
 		--dbg: in std_logic
@@ -301,6 +318,33 @@ architecture Behavioral of Top is
 	signal dac_dout: std_logic_vector(7 downto 0);
 	signal dac_irq: std_logic;
 	signal nldac_int: std_logic;
+	
+	-- I2C master (HAS_I2C)
+	signal i2c_sel: std_logic;	-- CPU accesses the built-in I2C registers $e80c-$e80f
+	signal i2c_dout: std_logic_vector(7 downto 0);
+	signal i2c_irq: std_logic;
+	signal i2c_rst_tgl: std_logic;			-- changes with each write of 1 to $e807 bit 4
+	signal i2c_rst_s: std_logic_vector(2 downto 0) := "000";
+	signal i2c_rst_cnt: std_logic_vector(5 downto 0) := "000000";
+	signal i2c_rst: std_logic := '1';		-- I2C switch reset pulse
+	signal i2c_rst_sync: std_logic_vector(1 downto 0);
+	signal i2c_srst: std_logic;			-- reset of the built-in I2C switch
+	signal hpd_s: std_logic_vector(1 downto 0);	-- HDMI hot plug detect, synchronized
+	signal reg_dout: std_logic_vector(7 downto 0);	-- control registers or I2C read data
+	-- serial clock of the I2C master, qclk/3 = 18 MHz. Declared here and not in
+	-- the generate block, as the UCF refers to the net "top_c/i2c_clk"
+	signal i2c_div: std_logic_vector(1 downto 0) := "00";
+	signal i2c_clk: std_logic := '0';
+	attribute buffer_type: string;
+	attribute buffer_type of i2c_clk: signal is "BUFG";
+	-- between I2C master and I2C switch
+	signal i2c_m_scl: std_logic;		-- line state seen by the master
+	signal i2c_m_sda: std_logic;
+	signal i2c_m_scl_low: std_logic;	-- master pulls the line low
+	signal i2c_m_sda_low: std_logic;
+	-- between I2C switch and the pins
+	signal i2c_scl_low: std_logic_vector(3 downto 0);
+	signal i2c_sda_low: std_logic_vector(3 downto 0);
 	
 	-- components
 	
@@ -477,6 +521,45 @@ architecture Behavioral of Top is
 	 );
 	end component;
 
+	component pca9665_core is
+	  Port (
+		clk      : in std_logic;
+		phi2     : in std_logic;
+		nres     : in std_logic;
+		sel      : in std_logic;
+		rwb      : in std_logic;
+		addr     : in std_logic_vector(1 downto 0);
+		data_in  : in std_logic_vector(7 downto 0);
+		data_out : out std_logic_vector(7 downto 0);
+		irq      : out std_logic;
+		scl_i    : in std_logic;
+		sda_i    : in std_logic;
+		scl_pull : out std_logic;
+		sda_pull : out std_logic;
+		swrst    : out std_logic
+	  );
+	end component;
+
+	component tca9548a is
+	  Generic (
+		NUM_BUS: integer range 1 to 8 := 8;
+		ADDR:    std_logic_vector(6 downto 0) := "1110000"
+	  );
+	  Port (
+		clk        : in std_logic;
+		nres       : in std_logic;
+		srst       : in std_logic;
+		up_scl_low : in std_logic;
+		up_sda_low : in std_logic;
+		up_scl     : out std_logic;
+		up_sda     : out std_logic;
+		scl_in     : in std_logic_vector(NUM_BUS-1 downto 0);
+		sda_in     : in std_logic_vector(NUM_BUS-1 downto 0);
+		scl_low    : out std_logic_vector(NUM_BUS-1 downto 0);
+		sda_low    : out std_logic_vector(NUM_BUS-1 downto 0)
+	  );
+	end component;
+
 	function To_Std_Logic(L: BOOLEAN) return std_ulogic is
 	begin
 		if L then
@@ -541,7 +624,7 @@ begin
 	
 	reset <= not(nres);
 	
-	nirq <= '0' when irq_out = '1' or dac_irq = '1' else 'Z';
+	nirq <= '0' when irq_out = '1' or dac_irq = '1' or i2c_irq = '1' else 'Z';
 	
 	-- define CPU slots.
 	-- mode(1 downto 0): 00=1MHz, 01=2MHz, 10=4MHz, 11=Max speed
@@ -721,9 +804,13 @@ begin
 	cfgld_in <= '1' when is8296 = '1' and m_ffsel_out ='1' and ca_in(7 downto 0) = x"F0" else '0';
 
 	-- internal selects
-	-- $e800-$e80b. Note that $e80c-$e80f is now the I2C controller
+	-- $e800-$e80b. Note that $e80c-$e80f is now the I2C controller, either
+	-- built-in (i2c_sel, with HAS_I2C) or on the CS/A bus
 	sel0 		<= '1' when m_iosel = '1' and ca_in(7 downto 4) = x"0"
 					and ((ca_in(3) = '0' or ca_in(2) = '0') or reg_bank_sel /= x"ff")
+				else '0';
+	i2c_sel		<= '1' when HAS_I2C = '1' and m_iosel = '1'
+					and ca_in(7 downto 2) = "000011" and reg_bank_sel = x"ff"
 				else '0';
 	dac_sel 	<= '1' when m_iosel = '1' and ca_in(7 downto 4) = x"3" else '0';
 	vid_sel	<= '1' when m_iosel = '1' and 
@@ -738,6 +825,7 @@ begin
 			nmemsel <= '1';
 		elsif (falling_edge(memclk)) then
 			niosel <= niosel_int
+					or i2c_sel	-- built-in, not shown on the bus
 					or wait_bus; 
 			nmemsel <= nmemsel_int
 					or wait_bus;
@@ -768,6 +856,12 @@ begin
 	end process;
 	
 	-- external selects are inverted
+	-- Note: this includes the built-in I2C master (i2c_sel). Its CPU cycles keep
+	-- the 1 MHz timing of a CS/A bus cycle (is_bus) at any CPU speed, but /IOSEL
+	-- and the bus drivers stay inactive. The I2C master takes the register
+	-- accesses over into its 18 MHz clock domain, which needs several of its clock
+	-- cycles per access; back-to-back accesses at full speed (e.g. 16 bit
+	-- loads/stores) would be lost.
 	niosel_int <= --'0' when extio = '1'			-- external I/O
 			--else '1' when ioinh = '1'	-- I/O inhibit
 			--else 
@@ -792,6 +886,7 @@ begin
 		elsif (rising_edge(memclk)) then
 			be_out_int <= not(
 				(niosel_int and nmemsel_int) 
+				or i2c_sel
 				or wait_bus
 				or be_in
 				);
@@ -869,6 +964,113 @@ begin
 	
 	nldac <= nldac_int;
 	
+	------------------------------------------------------
+	-- I2C master at $e80c-$e80f (only when register bank select = $ff), and
+	-- behind it an I2C switch (TCA9548A model, I2C address $70) with 4 busses
+
+	i2c_g: if HAS_I2C = '1' generate
+
+		-- The core converts its timing registers for an 18.432 MHz clock. With
+		-- 54 MHz / 3 = 18 MHz all I2C times are 2.4% longer, i.e. on the safe side.
+		i2c_clk_p: process(q50m)
+		begin
+			if (rising_edge(q50m)) then
+				i2c_clk <= '0';
+				if (i2c_div = "10") then
+					i2c_div <= "00";
+					i2c_clk <= '1';
+				else
+					i2c_div <= i2c_div + 1;
+				end if;
+			end if;
+		end process;
+
+		i2c_comp: pca9665_core
+		port map (
+			clk => i2c_clk,
+			phi2 => phi2_int,
+			nres => nres,
+			sel => i2c_sel,
+			rwb => rwb_in,
+			addr => ca_in(1 downto 0),
+			data_in => cd_in,
+			data_out => i2c_dout,
+			irq => i2c_irq,
+			scl_i => i2c_m_scl,
+			sda_i => i2c_m_sda,
+			scl_pull => i2c_m_scl_low,
+			sda_pull => i2c_m_sda_low,
+			swrst => open	-- does not reset the switch, as with an external one
+		);
+
+		-- Writing 1 to $e807 bit 4 resets the switch: when a device on a connected
+		-- bus holds a line low, the switch cannot be reached by I2C.
+		i2c_srst_p: process(i2c_clk)
+		begin
+			if (rising_edge(i2c_clk)) then
+				i2c_rst_sync <= i2c_rst_sync(0) & i2c_rst;
+				i2c_srst <= i2c_rst_sync(1);
+			end if;
+		end process;
+
+		i2c_sw: tca9548a
+		generic map (
+			NUM_BUS => 4,
+			ADDR => "1110000"
+		)
+		port map (
+			clk => i2c_clk,
+			nres => nres,
+			srst => i2c_srst,
+			up_scl_low => i2c_m_scl_low,
+			up_sda_low => i2c_m_sda_low,
+			up_scl => i2c_m_scl,
+			up_sda => i2c_m_sda,
+			scl_in => i2c_scl,
+			sda_in => i2c_sda,
+			scl_low => i2c_scl_low,
+			sda_low => i2c_sda_low
+		);
+
+		i2c_pins_g: for i in 0 to 3 generate
+			i2c_scl(i) <= '0' when i2c_scl_low(i) = '1' else 'Z';
+			i2c_sda(i) <= '0' when i2c_sda_low(i) = '1' else 'Z';
+		end generate;
+	end generate;
+
+	no_i2c_g: if HAS_I2C /= '1' generate
+		i2c_dout <= (others => '0');
+		i2c_irq <= '0';
+		i2c_scl <= (others => 'Z');
+		i2c_sda <= (others => 'Z');
+	end generate;
+
+	-- I2C switch reset pulse: 64 qclk cycles, i.e. 21 cycles of i2c_clk. The first
+	-- register works on the falling edge, a full qclk after the falling edge
+	-- that phi2 is made from.
+	i2c_rst_p: process(q50m, reset)
+	begin
+		if (reset = '1') then
+			i2c_rst_s <= "000";
+			i2c_rst_cnt <= (others => '0');
+			i2c_rst <= '1';
+		elsif (falling_edge(q50m)) then
+			i2c_rst_s <= i2c_rst_s(1 downto 0) & i2c_rst_tgl;
+			if (i2c_rst_s(2) /= i2c_rst_s(1)) then
+				i2c_rst_cnt <= (others => '0');
+				i2c_rst <= '1';
+			elsif (i2c_rst_cnt = "111111") then
+				i2c_rst <= '0';
+			else
+				i2c_rst_cnt <= i2c_rst_cnt + 1;
+			end if;
+		end if;
+	end process;
+
+	ni2c_rst <= '0' when i2c_rst = '1' else 'Z';
+
+	reg_dout <= i2c_dout when i2c_sel = '1' else s0_d;
+
 	------------------------------------------------------
 	-- SPI interface
 	
@@ -954,6 +1156,7 @@ begin
 			--pageA_map <= "00001010";
 			hide_bogus <= '0';
 			hdmi_on <= '0';
+			i2c_rst_tgl <= '0';
 			reg_bank_sel <= x"e8";
 		elsif (falling_edge(phi2_int) and sel0='1' and rwb_in='0') then
 			if (ca_in(3 downto 0) = x"0") then
@@ -1002,6 +1205,9 @@ begin
 					vis_80_in <= D(1);
 					screenb0 <= not(D(2));
 					isnocolmap <= D(3);
+					if (D(4) = '1') then
+						i2c_rst_tgl <= not(i2c_rst_tgl);	-- reset I2C switch
+					end if;
 					vsize <= D(6 downto 5);
 					vis_enable <= not(D(7));
 				when others =>
@@ -1011,11 +1217,18 @@ begin
 		end if;
 	end process;
 
+	hpd_p: process(q50m)
+	begin
+		if (rising_edge(q50m)) then
+			hpd_s <= hpd_s(0) & hdmi_hpd;
+		end if;
+	end process;
+
 	Ctrl_Rd: process(sel0, phi2_int, rwb_in, reset, ca_in, D, reg_bank_sel,
 		vis_80_in, screenb0, isnocolmap, vis_enable, lockb0, boot, is8296, 
 		wp_rom9, wp_roma, wp_romb, wp_rompet, lowbank, hibank, mode,
 		bus_window_9, bus_window_c, bus_win_9_is_io, bus_win_c_is_io,
-		vidblock, page9_map--, pageA_map
+		vidblock, page9_map, hdmi_on, vsize, hpd_s--, pageA_map
 	)
 		variable name_idx: integer range 0 to 14;
 	begin
@@ -1064,6 +1277,7 @@ begin
 						s0_d(1) <= vis_80_in;
 						s0_d(2) <= not(screenb0);
 						s0_d(3) <= isnocolmap;
+						s0_d(4) <= hpd_s(1);	-- write: reset I2C switch
 						s0_d(6 downto 5) <= vsize;
 						s0_d(7) <= not(vis_enable);
 					when others =>
@@ -1268,7 +1482,7 @@ begin
 			
 	-- data transfer between CPU data bus and video/memory data bus
 	vd_out_p: process(spi_dout, D, VA_select_d, FA_select_d, ramrwb_int, m_vramsel_out, vhi_int,
-			vd_in, rwb_in, phi2_int, spi_cs, vid_sel, vd_out, dac_sel, dac_dout, sel0, s0_d)
+			vd_in, rwb_in, phi2_int, spi_cs, vid_sel, vd_out, dac_sel, dac_dout, sel0, i2c_sel, reg_dout)
 	begin
 		-- upper byte of the video RAM data bus: CPU writes to $28-$2F only
 		if (HAS_EXT_RAM = '1' and VA_select_d = VRA_CPU and ramrwb_int = '0' and vhi_int = '1') then
@@ -1304,13 +1518,19 @@ begin
 				D <= vd_out;
 			elsif (dac_sel = '1') then
 				D <= dac_dout;
-			elsif (sel0 = '1') then
-				D <= s0_d;
+			elsif (sel0 = '1' or i2c_sel = '1') then
+				D <= reg_dout;
 			else
 				D <= (others => 'Z');
 			end if;
 		when others =>
-			D <= (others => 'Z');
+			-- the I2C cycles have CS/A bus timing, so they do not end in a CPU
+			-- slot in the slower modes: drive D until phi2 falls
+			if (i2c_sel = '1' and rwb_in = '1' and phi2_int = '1') then
+				D <= reg_dout;
+			else
+				D <= (others => 'Z');
+			end if;
 		end case;
 		
 	end process;

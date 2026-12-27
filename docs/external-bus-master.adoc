@@ -39,8 +39,8 @@ In this text, "PHI2" is the clock of the bus, and "CPU clock" is PHI2 of the 658
 |low: the current bus cycle has to be repeated. The FPGA reads it, and can pull it low
 
 |RDY (CPU)
-|A12 (`cpu_rdy`), to be confirmed
-|input with a pull-up only. The 65816 pulls it low itself during the WAI instruction, so the FPGA must not drive it
+|G6 (`cpu_rdy`)
+|input only, with the pull-up resistor R48. The 65816 pulls it low itself during the WAI instruction, so the FPGA must not drive it
 
 |/BE_OUT, BA_DIR
 |B9, C4

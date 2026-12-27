@@ -114,12 +114,12 @@ NET E			LOC=E1 | IOSTANDARD = LVTTL;
 
 NET PHI2		LOC=D1 | IOSTANDARD = LVTTL;
 
-# RDY of the CS/A bus only (IC14, IC18 is open drain); goes to the FPGA, not to the CPU
+# RDY of the CS/A bus only (IC14, IC18 is open drain, pull-up R49); goes to the FPGA,
+# not to the CPU
 NET RDY			LOC=B11 | IOSTANDARD = LVTTL | PULLUP;
-# RDY of the CPU. *** Pin still to be confirmed with the board: A12 is not connected
-# on the 3.1a board of December 26, 2026, and next to B11. *** The pull-up keeps RDY high;
-# this must not become an output, as the CPU pulls RDY low during WAI.
-NET cpu_rdy		LOC=A12 | IOSTANDARD = LVTTL | PULLUP;
+# RDY of the CPU. Pull-up R48 on the board. This must not become an output, as the CPU
+# pulls RDY low during WAI.
+NET cpu_rdy		LOC=G6 | IOSTANDARD = LVTTL | PULLUP;	# CPU_RDY
 
 NET EXTIO		LOC=A14 | IOSTANDARD = LVTTL;
 NET IOINH		LOC=B14 | IOSTANDARD = LVTTL;

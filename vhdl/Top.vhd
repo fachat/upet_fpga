@@ -1173,15 +1173,16 @@ begin
 	--
 	-- Steps in qclk, "slot" is the start of a RAM slot (cp10):
 	--   ccnt = 29        /MEMSEL seen low
-	--   slot = 30..33    last phi2 falling edge of the CPU at the latest
+	--   slot = 32 or 34  last phi2 falling edge of the CPU at the latest
 	--   slot + 1         CPU off
 	--   slot + 3         address transceivers on
 	--   slot + 6         address taken, transceivers off (56 ns after on)
 	--   slot + 7         A, FA and RWB from the FPGA, or CPU back
 	--   slot + 8..12     read: RAM slot
-	--   slot + 7, 8      video RAM not ready: RDY low (ccnt = 37..41)
-	--   slot + 13        read: data on the bus (ccnt = 43..46 of 54)
-	-- After the end of the bus cycle the CPU is back at ccnt = 5..12.
+	--   slot + 7, 8      video RAM not ready: RDY low (ccnt = 39..42)
+	--   slot + 13        read: data on the bus (ccnt = 45 or 47 of 54)
+	-- After the end of the bus cycle the CPU is back at ccnt = 3..11.
+	-- Timing diagrams are in docs/external-bus-master.adoc.
 
 	ext_match <= '1' when ((ext_addr(19 downto 12) xor ext_start) and ext_size) = x"00"
 			else '0';

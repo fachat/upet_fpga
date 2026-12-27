@@ -14,6 +14,7 @@ make clone                 # once, in the fpga folder: gets cbmio
 cd sim/i2c
 make -f i2c.mk test        # about 75 s
 make -f i2c.mk wave        # also writes out/i2c.ghw
+make -f i2c.mk SHELL_VHD=ShellUCPU31a.vhd OUT=out31a test   # the same for the Ultra-CPU 3.1a
 ```
 
 The exit status is non-zero if the test fails.

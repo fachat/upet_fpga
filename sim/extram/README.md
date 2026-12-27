@@ -44,12 +44,10 @@ value and readback, and that the SPI registers at $e808-$e80a still work.
 
 ## Model notes
 
-- **Bus charge.** At 1, 2 and 4 MHz, phi2 stays high for a long time after the RAM slot. On
-  the board, the read value stays on the CPU data bus as charge until phi2 falls. The test
-  bench models this with a weak keeper on D. Without the keeper, every read at 1 MHz returns
-  'Z'. This is how the existing design already behaves, not something the extended RAM
-  changed. With a charge holding time in the microsecond range it works on the boards. If a
-  board is ever unreliable at 1 MHz but fine at full speed, this is a place to look.
+- **No bus charge.** The CPU takes the read data 1 ns before phi2 falls, and an open line reads
+  as 'Z'. Before the end of December 2026, reads at 1 MHz needed the charge of the CPU data
+  bus to keep the value until phi2 falls, and the test bench had a weak keeper on D. Now the
+  RAM slot is at the end of the CPU cycle in all speed modes.
 - **Sensitivity list.** In simulation, CPU reads from the video RAM failed when the access was
   retried after a video slot. The cause was that `vd_out_p` in `Top.vhd` was missing `vd_in`,
   `FA_select_d` and other signals from its sensitivity list. Synthesis ignores the list, so

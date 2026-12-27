@@ -4,11 +4,11 @@ The I2C master is register compatible with the master mode of the NXP PCA9665. T
 (`petio/pca9665_master.vhd`, entity `pca9665_core`) comes from the [cbmio](https://github.com/fachat/csa_cbmio) repository,
 where it is part of the PETIO 1.1A board; run `make clone` to get it before building.
 
-- **Ultra-CPU 3.0A:** built into the FPGA (generic `HAS_I2C` in `Top.vhd`, set in `ShellUCPU30a.vhd`),
+- **Ultra-CPU 3.0A and 3.1A:** built into the FPGA (generic `HAS_I2C` in `Top.vhd`, set in `ShellUCPU30a.vhd` and `ShellUCPU31a.vhd`),
   together with an [I2C switch](#i2c-switch-ultra-cpu-30a) for four busses.
 - **All other boards:** $e80c-$e80f go to the CS/A bus, e.g. to a PETIO 1.1A.
 
-On the Ultra-CPU 3.0A, accesses to $e80c-$e80f do not appear on the CS/A bus. An I2C controller at
+On the Ultra-CPU 3.0A and 3.1A, accesses to $e80c-$e80f do not appear on the CS/A bus. An I2C controller at
 these addresses on a bus board cannot be reached there.
 
 ## Registers
@@ -49,9 +49,9 @@ It connects the master to any combination of these busses:
 
 | Bus | Control bit | Use | Pins |
 |---|---|---|---|
-| 0 | $01 | keyboard / internal | not assigned yet |
-| 1 | $02 | UEXT | not assigned yet |
-| 2 | $04 | CS/A bus | not assigned yet |
+| 0 | $01 | keyboard / internal | SDA = H4, SCL = H3 |
+| 1 | $02 | UEXT | SDA = L7, SCL = K6 |
+| 2 | $04 | CS/A bus | SDA = D3, SCL = F4 |
 | 3 | $08 | HDMI DDC | SDA = N4, SCL = L3 |
 
 The switch is an I2C device at address $70 (bytes $e0/$e1) with a single control register. To
@@ -78,17 +78,23 @@ I2C master on the CS/A bus cannot reach devices on the keyboard bus or the switc
 
 ### Pins
 
-The pins are 3.3 V open drain; 5 V busses need level translation. The FPGA pull-ups are enabled, but
-only keep open lines from floating, so each bus needs its own pull-up resistors.
+The pins are 3.3 V open drain; 5 V busses need level translation. The FPGA pull-ups are enabled
+(on the 3.1A only for busses 0 and 1), but only keep open lines from floating, so each bus needs its own pull-up resistors.
 
-**Busses 0-2 have no LOC in `pinouts/pinoutUCPU30a.ucf` yet.** ISE then puts them on any free pins,
-which may be connected to something else on the board. Set the LOCs before using the bit file.
+| Bus | Ultra-CPU 3.0A | Ultra-CPU 3.1A |
+|---|---|---|
+| 0 keyboard | H4/H3, not connected | H4/H3, not connected |
+| 1 UEXT | L7/K6, not connected | L7/K6, not connected |
+| 2 CS/A bus | D3/F4, not connected | D3/F4, level translation to 5 V (U12), bus pins A13 (SDA) and A14 (SCL) |
+| 3 HDMI | N4/L3 | N4/L3 |
+
+(SDA/SCL. On the 3.1A, busses 2 and 3 have pull-up resistors on the board, so the FPGA pull-ups are off there.)
 
 ### Reset pin
 
 `ni2c_rst` is an open drain output for the /RESET pin of an external TCA9548A. It is low during a
 system reset and for about 1.2 us after writing 1 to bit 4 of $e807. It needs a pull-up resistor to
-the supply of the switch, 3.3 V at most. The pin is not assigned in the UCF yet, like busses 0-2.
+the supply of the switch, 3.3 V at most. It is assigned to G3, which is not connected on the boards.
 
 ### Bus 3: HDMI DDC
 
@@ -98,7 +104,7 @@ $50 (bytes $a0/$a1). DDC allows up to 100 kHz, so leave the bus mode register at
 
 Whether a monitor is connected can be read in bit 4 of $e807 (hot plug detect).
 
-The 3.0A board has no pull-up resistors on these lines. Add 1.5 kOhm to 5 V on the connector side and
+The 3.1A board has the pull-up resistors for these lines, the 3.0A board does not. There, add 1.5 kOhm to 5 V on the connector side and
 4.7-10 kOhm to 3.3 V on the FPGA side.
 
 ## Example: read 8 bytes of EDID

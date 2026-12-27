@@ -35,10 +35,11 @@ entity ShellUltraHdmi is
 	Generic (
 		NUM_SPRITES:  integer := 8;
 		BOARD_NAME:   string  := "UPet";
-		HWID_L:       std_logic_vector(7 downto 0) := x"80";
-		HWID_H:       std_logic_vector(7 downto 0) := x"81";
-		HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"01";
-		HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02"
+		-- hardware information in register bank 0, see README.md
+		HWID_L:       std_logic_vector(7 downto 0) := x"12";	-- Ultra-CPU, XC6SLX25
+		HWID_H:       std_logic_vector(7 downto 0) := x"af";
+		HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"30";	-- 3.0
+		HW_REV_MINOR: std_logic_vector(7 downto 0) := x"03"	-- HDMI and additional RAM
 	);
     Port ( 
 	-- clock
@@ -486,9 +487,8 @@ begin
         tmds_d2_n  => hdmi_d2_n
     );
 
-	de_s <= dispen;
-	hdmi_hsync <= not(vga_hsync);
-	hdmi_vsync <= not(vga_vsync);
+	hdmi_hsync <= not(hsync_s);
+	hdmi_vsync <= not(vsync_s);
 	hdmi_bypass <= '0';	-- always HDMI on this board
 	
     -- Colour: Top's 6-bit pixel (2 bits per colour) expanded to 8 bits.
@@ -498,6 +498,13 @@ begin
     video_gen_p : process(q50m)
     begin
 		  if (falling_edge(q50m)) then
+				-- Top changes these on the rising q50m edge, i.e. together with the
+				-- rising edge of the 27 MHz pixel clock that samples them. Half a
+				-- q50m period later there is no hold time problem between the two
+				-- clocks, and the same pixel clock edge samples the same value.
+				de_s <= dispen;
+				hsync_s <= vga_hsync;
+				vsync_s <= vga_vsync;
 				if (dotclk0 = '0') then
 					r_s <= v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4);
 					g_s <= v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2);
@@ -507,6 +514,6 @@ begin
 	end process;
 
 	-- VGA mode on the HDMI pins: syncs and the 6 colour bits as levels
-	vga_pins <= v_out(4) & v_out(5) & v_out(2) & v_out(3) & v_out(0) & v_out(1) & vga_hsync & vga_vsync;
+	vga_pins <= v_out(4) & v_out(5) & v_out(2) & v_out(3) & v_out(0) & v_out(1) & hsync_s & vsync_s;
 
 end Behavioral;

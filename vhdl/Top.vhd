@@ -46,7 +46,15 @@ entity Top is
 		-- '1': built-in I2C master (PCA9665 register model) at $e80c-$e80f;
 		-- '0': these addresses go to the CS/A bus. Needs vhdl/tca9548a.vhd and
 		-- cbmio/petio/pca9665_master.vhd in the project when '1'
-		HAS_I2C:      std_logic:= '0'
+		HAS_I2C:      std_logic:= '0';
+		-- '1': the board can switch off all of its CS/A bus drivers separately
+		-- from their direction (Ultra-CPU 3.1a), and gives the bus to another bus
+		-- master when /BE is pulled low on the bus; CPU accesses to the bus then
+		-- wait. The other bus master can access the memory of this board as set
+		-- in register bank $fd. RDY of the bus goes to the FPGA only (rdy, rdyout),
+		-- which stops the CPU with phi2 high. '0': only the address and data drivers are switched off, and CPU
+		-- accesses to the bus are not held back
+		HAS_EXT_BUS:  std_logic:= '0'
 	);
     Port ( 
 	-- clock
@@ -68,7 +76,7 @@ entity Top is
       vda : in  STD_LOGIC;
       vpa : in  STD_LOGIC;
 	   rwb : inout std_logic;
-	   rdy : in std_logic;
+	   rdy : in std_logic;	-- HAS_EXT_BUS: RDY of the CS/A bus, not connected to the CPU. Otherwise not used
       phi2 : out  STD_LOGIC;	-- with pull-up to go to 5V
 	   vpb : in std_logic;
 	   e : in std_logic;
@@ -143,7 +151,19 @@ entity Top is
 
 	-- /RESET of an external I2C switch (TCA9548A), open drain. Low during a
 	-- system reset, and for about 1.2 us after writing 1 to $e807 bit 4
-	   ni2c_rst : out std_logic
+	   ni2c_rst : out std_logic;
+
+	-- CS/A bus transceivers (HAS_EXT_BUS = '1'); leave open on boards without it
+	   ba_dir : out std_logic;	-- address and control signals: 1 = to the bus
+	   nbe_sel : out std_logic;	-- /OE for R/-W, /IOSEL, /MEMSEL, SYNC
+	   bus_drv : out std_logic;	-- 1 = FPGA drives these control signals
+	   db_out : out std_logic;	-- data: 1 = to the bus
+	   fa_z : out std_logic;	-- 1 = FA is an input, from the bus address
+	   fa_in : in std_logic_vector(19 downto 12) := (others => '0');
+	-- control signals from the bus, when bus_drv = 0
+	   brwb_in : in std_logic := '1';
+	   nbmemsel_in : in std_logic := '1';
+	   rdyout : out std_logic	-- 0 = pull RDY of the CS/A bus low
 				
 	-- debug
 		--dbg: in std_logic
@@ -158,8 +178,8 @@ architecture Behavioral of Top is
 	-- note: both, VADDR and FADDR have IPL, as some old boards need to 
 	-- IPL into video memory and need firmware to swap it.
 	-- See generic HAS_CPU_NBE
-	type T_VADDR_SRC is (VRA_NONE, VRA_IPL, VRA_CPU, VRA_VIDEO, VRA_DAC);
-	type T_FADDR_SRC is (FRA_NONE, FRA_IPL, FRA_CPU);
+	type T_VADDR_SRC is (VRA_NONE, VRA_IPL, VRA_CPU, VRA_VIDEO, VRA_DAC, VRA_EXT);
+	type T_FADDR_SRC is (FRA_NONE, FRA_IPL, FRA_CPU, FRA_EXT);
 	type T_BUS_STATE is (BUS_NONE, BUS_CPU, BUS_SETUP, BUS_WAIT);
 	type T_IPL_STATE is (IPL_SETTLE, IPL_CMD, IPL_LOAD, IPL_DONE);
 	
@@ -208,6 +228,8 @@ architecture Behavioral of Top is
 	signal phi2_int: std_logic;
 	signal phi2_out: std_logic;
 	signal is_cpu: std_logic;
+	signal is_bogus: std_logic;	-- do_cpu is for an internal cycle that is released early
+	signal cpu_slot: std_logic;	-- this RAM slot is for the CPU
 	signal is_cpu_trigger: std_logic;
 		
 	-- CPU memory mapper
@@ -299,6 +321,90 @@ architecture Behavioral of Top is
 	signal chold: std_logic;
 	signal csetup: std_logic;
 	signal be_out_int: std_logic;
+	signal be_block: std_logic;	-- address and data drivers must be off
+	
+	-- handover of the CS/A bus to another bus master (HAS_EXT_BUS)
+	type T_OWN_STATE is (
+		OWN_CPU,	-- this board drives the bus
+		OWN_OFF1,	-- all drivers off
+		OWN_OFF2,	-- direction changed to input
+		OWN_EXT,	-- other bus master; control signals are inputs
+		OWN_RET1,	-- control inputs off
+		OWN_RET2	-- direction changed to output
+	);
+	signal own_state: T_OWN_STATE;
+	signal chandover: std_logic;
+	signal be_in_s: std_logic_vector(1 downto 0);	-- be_in, synchronized
+	signal bus_own: std_logic;	-- bus belongs to this board
+	signal bus_ok: std_logic;	-- CPU bus cycle may run
+	signal cbus: std_logic;
+	signal ccnt: std_logic_vector(5 downto 0);	-- position in the bus cycle
+	
+	-- memory access by another bus master (HAS_EXT_BUS), see ext_p
+	type T_EXT_STATE is (
+		EXT_IDLE,
+		EXT_STOP,	-- stop the CPU
+		EXT_OFF,	-- CPU off the A and D lines
+		EXT_ON,		-- bus address on A and FA
+		EXT_TAKE,	-- take the address
+		EXT_CHECK,	-- in the window?
+		EXT_RD_SLOT,	-- read: start of the RAM slot
+		EXT_RD_DATA,	-- read: end of the RAM slot
+		EXT_RD_OUT,	-- read: data to the bus
+		EXT_RD_HOLD,	-- read: until PHI2 is low
+		EXT_VRD_SLOT,	-- video RAM read: wait for a free RAM slot
+		EXT_VRD_DATA,	-- video RAM read: end of the RAM slot
+		EXT_WR_DATA,	-- write: take the data when PHI2 goes low
+		EXT_WR_SLOT,	-- write: start of the RAM slot
+		EXT_WR_END,	-- write: end of the RAM slot
+		EXT_FREE,	-- FPGA off the A and D lines
+		EXT_CPU		-- CPU back
+	);
+	signal ext_state: T_EXT_STATE;
+	signal ext_req: std_logic;	-- no CPU cycle may end or start a RAM access
+	signal ext_act: std_logic;	-- CPU is off the A and D lines
+	signal ext_ain: std_logic;	-- address transceivers on, bus to board
+	signal ext_aout: std_logic;	-- FPGA drives A, FA and RWB
+	signal ext_dout: std_logic;	-- FPGA drives D with ext_data
+	signal ext_dbuf: std_logic;	-- data transceiver on
+	signal ext_ram: std_logic;	-- next RAM slot is for the fast RAM
+	signal ext_wr: std_logic;	-- RWB low
+	signal ext_rwb: std_logic;	-- R/-W of the bus cycle
+	signal ext_addr: std_logic_vector(19 downto 0);	-- bus address
+	signal ext_ma: std_logic_vector(19 downto 12);	-- mapped address
+	signal ext_match: std_logic;
+	signal ext_data: std_logic_vector(7 downto 0);
+	signal nbmemsel_s: std_logic;
+	signal ext_vram: std_logic;	-- access to video RAM, not fast RAM
+	signal ext_lane: std_logic;	-- upper byte lane
+	signal ext_vaddr: std_logic_vector(19 downto 0);	-- lane and RAM address
+	signal ext_wait: std_logic;	-- RDY of the bus low
+	signal ext_have: std_logic;	-- ext_data has the data from vrd_addr
+	signal vrd_req: std_logic;	-- needs a video RAM slot for a read
+	signal vrd_addr: std_logic_vector(19 downto 0);
+	signal vrd_slot: std_logic;	-- the current slot is for this read
+	signal rdy_s: std_logic_vector(1 downto 0);	-- RDY of the bus, synchronized
+	signal rdy_wait: std_logic;	-- CPU has to repeat the bus cycle
+	signal chold_cpu: std_logic;	-- chold, 1 if the cycle has to be repeated
+	signal vwr_req: std_logic;	-- a write waits for a video RAM slot
+	signal vwr_addr: std_logic_vector(19 downto 0);
+	signal vwr_data: std_logic_vector(7 downto 0);
+	signal vwr_slot: std_logic;	-- the current slot is for this write
+	signal ext_vgrant: std_logic;	-- the next video RAM slot is for the bus master
+	signal vx_addr: std_logic_vector(19 downto 0);	-- for the current slot
+	signal vx_data: std_logic_vector(7 downto 0);
+	signal vx_wr: std_logic;
+	-- register bank $fd
+	signal ext_size: std_logic_vector(7 downto 0);
+	signal ext_start: std_logic_vector(7 downto 0);
+	signal ext_base: std_logic_vector(7 downto 0);
+	signal ext_ctl: std_logic_vector(2 downto 0);
+	
+	-- I2C register accesses while another bus master has the bus
+	signal i2c_fast: std_logic;	-- no CS/A bus timing
+	signal i2c_seen: std_logic;
+	signal i2c_gap: std_logic_vector(3 downto 0);
+	signal i2c_wait: std_logic;
 	
 	signal bus_window_c: std_logic;	-- map $00Cxxx to MEMSEL too
 	signal bus_window_9: std_logic; -- map $009xxx to MEMSEL
@@ -369,6 +475,8 @@ architecture Behavioral of Top is
 	   cphi2	: out std_logic;
 	   chold	: out std_logic;
 	   csetup	: out std_logic;
+	   chandover: out std_logic;
+	   ccnt	: out std_logic_vector(5 downto 0);
 	   
 	   dotclk	: out std_logic_vector(3 downto 0);	-- pixel clock for video
 	   cbus	: in std_logic		-- CPU accesses the CS/A bus: shorten cphi2
@@ -606,8 +714,10 @@ begin
 	   cphi2_int,
 	   chold,
 	   csetup,
+	   chandover,
+	   ccnt,
 	   dotclk,
-	   is_bus
+	   cbus
 	);
 
 	dotclk0 <= dotclk(0);
@@ -647,36 +757,56 @@ begin
 				is_cpu <= '1';
  			elsif (is_cpu_trigger = '1') then
 				is_cpu <= '1';
-			elsif (is_valid_cycle = '0'
-					and hide_bogus = '1'
-					and do_cpu = '0') then
-				-- release an internal (bogus) cycle early. Only while the CPU
-				-- waits (do_cpu = 0, phi2 held high): then VDA/VPA show the
-				-- pending cycle. With do_cpu = 1, phi2 falls on this very qclk
-				-- edge, so VDA/VPA still belong to the cycle that just ended,
-				-- and the next cycle (often a real fetch) was released at full
-				-- speed after every internal cycle (burn-in "fast bogus
-				-- cycles": 1 instead of 3 slow cycles per dex/bne loop).
-				is_cpu <= '1';
-			elsif (do_cpu = '1') then
+			elsif ((do_cpu = '1' and is_bogus = '0') or is_bus_a = '1') then
+				-- CPU cycle done; is_bus_a: end of a CS/A bus cycle, which
+				-- must not leave its trigger to the next CPU cycle.
+				-- An internal (bogus) cycle that was released early does not
+				-- use up a trigger, so the next real cycle does not have to
+				-- wait for another one
 				is_cpu <= '0';
 			end if;
 		end if;
 	end process;
 
-	-- vreq_cpu is sampled at falling edge of phi2 (phi2to1)
-	-- so using is_cpu directly is a race condition, as it falls with falling phi2.
-	vreq_cpu <= is_cpu; --is_cpu_trigger or is_cpu;
-	
+	-- vreq_cpu requests the next RAM slot for the CPU. It is sampled at the falling
+	-- edge of phi2 (cp10).
+	-- In the slower modes, a CPU cycle gets its RAM slot at its end: phi2 only falls
+	-- at the end of a CPU slot (cpu_slot), as at full speed. So the data is driven
+	-- until phi2 falls. The slot that follows is then not for the CPU, as the new
+	-- cycle has to wait for its trigger first.
+	-- (Before, phi2 fell one slot after the trigger, and the CPU slot was the first
+	-- one of the next cycle. The CPU then read the data from the open D lines.)
+	vreq_cpu <= is_cpu and not(ext_req)
+			and (not((do_cpu and not(is_bogus)) or is_bus_a) or (mode(1) and mode(0)));
+
+	cpu_slot_p: process(reset, q50m)
+	begin
+		if (reset = '1') then
+			cpu_slot <= '0';
+		elsif (falling_edge(q50m) and cp10 = '1') then
+			cpu_slot <= vreq_cpu;
+		end if;
+	end process;
 	
 	-- do_cpu is set when the coming falling edge of memclk should be active for the CPU
 	release2_p: process(q50m, reset, cp11) 
 	begin
 		if (reset = '1') then
 			do_cpu <= '0';
+			is_bogus <= '0';
 		elsif (falling_edge(q50m) and cp11 = '1') then
-			if (	(is_bus = '0' 
-					and is_cpu = '1' and wait_ram = '0')
+			is_bogus <= '0';
+			if (ext_req = '1') then
+				-- another bus master needs the memory: phi2 stays high
+				do_cpu <= '0';
+			elsif (hide_bogus = '1' and is_valid_cycle = '0'
+					and is_bus_a = '0' and mode /= "11") then
+				-- release an internal (bogus) cycle at full speed. phi2 is high
+				-- here, so VDA/VPA show the cycle that is to be released
+				do_cpu <= '1';
+				is_bogus <= '1';
+			elsif (	(is_bus = '0' 
+					and is_cpu = '1' and cpu_slot = '1' and wait_ram = '0' and i2c_wait = '0')
 				or (is_bus = '1' 
 					and wait_setup = '0' 
 					and wait_bus = '0')
@@ -700,12 +830,20 @@ begin
 				bus_state <= BUS_NONE;
 			elsif (csetup = '1') then
 				if (is_bus_a = '0') then
-					bus_state <= BUS_SETUP;
+					if (bus_ok = '1') then
+						bus_state <= BUS_SETUP;
+					else
+						-- another bus master has the bus
+						bus_state <= BUS_WAIT;
+					end if;
 				else
 					bus_state <= BUS_NONE;
 				end if;
 			elsif (bus_state_d = BUS_SETUP) then
-				if (chold = '0') then
+				if (bus_ok = '0') then
+					-- bus was given away between setup and cphi2 high: try again
+					bus_state <= BUS_WAIT;
+				elsif (chold_cpu = '0') then
 					-- get away from BUS_SETUP, so CPU clock goes low for actual access at hi/lo transition
 					bus_state <= BUS_CPU;
 				end if;
@@ -718,7 +856,7 @@ begin
 			is_bus_a <= '0';
 		elsif (falling_edge(q50m) and cp00 = '1') then
 			if (bus_state_d = BUS_SETUP
-					and chold = '0') then
+					and chold_cpu = '0') then
 				is_bus_a <= '1';
 			else
 				is_bus_a <= '0';
@@ -730,6 +868,28 @@ begin
 		end if;
 		
 	end process;
+
+	-- RDY of the CS/A bus (HAS_EXT_BUS). It does not go to the CPU: a 65816 repeats
+	-- its cycle with a new phi2 cycle when RDY is low, and so would also repeat
+	-- accesses to registers in the FPGA. Instead, when RDY is low at the end of a
+	-- bus cycle of the CPU, phi2 of the CPU stays high (BUS_SETUP), with all bus
+	-- signals unchanged, and the CPU cycle ends with the next cphi2 cycle that has
+	-- RDY high. All other CPU cycles do not depend on RDY.
+	-- RDY is taken about 85 ns before cphi2 goes low.
+	rdy_p: process(reset, q50m)
+	begin
+		if (reset = '1' or HAS_EXT_BUS = '0') then
+			rdy_s <= "11";
+			rdy_wait <= '0';
+		elsif (falling_edge(q50m)) then
+			rdy_s <= rdy_s(0) & rdy;
+			if (ccnt = 50) then
+				rdy_wait <= not(rdy_s(1));
+			end if;
+		end if;
+	end process;
+	-- the built-in I2C master only uses the bus timing
+	chold_cpu <= chold or (rdy_wait and not(i2c_sel));
 
 	wait_setup <= '1' when bus_state = BUS_SETUP else '0';
 	wait_bus <= '1' when bus_state = BUS_WAIT else '0';
@@ -862,6 +1022,10 @@ begin
 	-- accesses over into its 18 MHz clock domain, which needs several of its clock
 	-- cycles per access; back-to-back accesses at full speed (e.g. 16 bit
 	-- loads/stores) would be lost.
+	--
+	-- While another bus master has the bus (i2c_fast), I2C accesses do not use the
+	-- bus timing, because memory accesses of the bus master would then stop the CPU
+	-- at the end of each bus cycle. i2c_wait_p keeps them apart instead.
 	niosel_int <= --'0' when extio = '1'			-- external I/O
 			--else '1' when ioinh = '1'	-- I/O inhibit
 			--else 
@@ -872,7 +1036,27 @@ begin
 
 	nmemsel_int <= not (m_memsel); -- not for now
 
-	is_bus <= not(niosel_int and nmemsel_int);
+	is_bus <= not(niosel_int and nmemsel_int) and not(i2c_fast);
+
+	i2c_fast <= i2c_sel and not(bus_own);
+
+	i2c_wait_p: process(reset, q50m)
+	begin
+		if (reset = '1') then
+			i2c_gap <= (others => '0');
+			i2c_seen <= '0';
+		elsif (falling_edge(q50m) and cp10 = '1') then
+			-- at least 15 slots (1.1 us) after the previous access
+			if (i2c_sel = '1' and do_cpu = '1') then
+				i2c_gap <= "1111";
+			elsif (i2c_gap /= "0000") then
+				i2c_gap <= i2c_gap - 1;
+			end if;
+			-- one extra slot for the read data
+			i2c_seen <= i2c_fast and not(do_cpu) and not(ext_req);
+		end if;
+	end process;
+	i2c_wait <= '1' when i2c_fast = '1' and (i2c_gap /= "0000" or i2c_seen = '0') else '0';
 	
 	-------------
 	-- CS/A bus
@@ -888,12 +1072,353 @@ begin
 				(niosel_int and nmemsel_int) 
 				or i2c_sel
 				or wait_bus
-				or be_in
+				or be_block
 				);
 		end if;
 	end process;
-	nbe_out <= not( be_out_int );
-	nbe_dout <=  not( be_out_int ) or not(phi2_int);
+	nbe_out <= not( (be_out_int and bus_own) or ext_ain );
+	nbe_dout <= not( (be_out_int and bus_own and phi2_int) or ext_dbuf );
+	db_out <= ext_rwb when ext_act = '1' else not(rwb_in);
+
+	------------------------------------------------------
+	-- bus handover (HAS_EXT_BUS)
+	--
+	-- Another bus master pulls /BE on the CS/A bus low (be_in = 1). The bus is
+	-- given away only while cphi2 is low, so there never is half a bus cycle: when
+	-- /BE goes low while cphi2 is high (or during the last 110 ns of cphi2 low),
+	-- this waits until cphi2 is low again. The bus is taken back immediately, with
+	-- /IOSEL and /MEMSEL inactive until the next bus cycle of the CPU. Only the
+	-- last memory access of the other bus master is completed before (ext_p).
+	--
+	-- In each direction all drivers are switched off first, then the direction is
+	-- changed, and then the control signals are switched on, one qclk each.
+	-- Including the synchronization of be_in, the drivers are off 2-3 qclk
+	-- (37-56 ns) after /BE goes low; after /BE goes high they are on again
+	-- after 4-5 qclk (74-93 ns).
+	--
+	-- CPU accesses to the bus wait until the bus is back (bus_ok). Everything else
+	-- goes on, including the built-in I2C master, which only uses the bus timing.
+
+	bus_own_p: process(reset, q50m)
+	begin
+		if (falling_edge(q50m)) then
+			be_in_s <= be_in_s(0) & be_in;
+		end if;
+
+		if (reset = '1' or HAS_EXT_BUS = '0') then
+			own_state <= OWN_CPU;
+			bus_own <= '1';
+			ba_dir <= '1';
+			nbe_sel <= '0';
+			bus_drv <= '1';
+		elsif (falling_edge(q50m)) then
+			case (own_state) is
+			when OWN_CPU =>
+				if (be_in_s(1) = '1' and chandover = '1') then
+					own_state <= OWN_OFF1;
+					bus_own <= '0';
+					nbe_sel <= '1';
+				end if;
+			when OWN_OFF1 =>
+				own_state <= OWN_OFF2;
+				ba_dir <= '0';
+				bus_drv <= '0';
+			when OWN_OFF2 =>
+				own_state <= OWN_EXT;
+				nbe_sel <= '0';
+			when OWN_EXT =>
+				if (be_in_s(1) = '0' and ext_req = '0') then
+					own_state <= OWN_RET1;
+					nbe_sel <= '1';
+				end if;
+			when OWN_RET1 =>
+				own_state <= OWN_RET2;
+				ba_dir <= '1';
+				bus_drv <= '1';
+			when OWN_RET2 =>
+				own_state <= OWN_CPU;
+				bus_own <= '1';
+				nbe_sel <= '0';
+			end case;
+		end if;
+	end process;
+
+	be_block <= be_in and not(HAS_EXT_BUS);	-- boards without handover
+	bus_ok <= bus_own;
+	-- only shorten cphi2 for bus cycles of the CPU, not for another bus master
+	cbus <= is_bus and bus_own;
+
+	------------------------------------------------------
+	-- memory access by another bus master (HAS_EXT_BUS)
+	--
+	-- When /MEMSEL is low in a bus cycle of the other bus master, and a memory is
+	-- selected in register bank $fd ($e805), the CPU is stopped with phi2 high,
+	-- and switched off the A and D lines. Then the bus address is taken over
+	-- from A(11:0) and FA(19:12):
+	-- - not in the address window: the CPU goes on after three RAM slots.
+	-- - read: the fast RAM is read at once, and the data is on the bus until PHI2
+	--   is low. The CPU goes on after that.
+	-- - write: the data is taken when PHI2 goes low, and written in the RAM slot
+	--   that follows. The CPU goes on after that.
+	-- - video RAM write: the data is taken when PHI2 goes low. It is written in the
+	--   next slot that the video logic does not need; the CPU goes on at once.
+	-- - video RAM read: if the first slot is free, as for the fast RAM.
+	-- - The video logic can use up to 32 slots in a row (2.4 us, sprites). If a read
+	--   does not get the first slot, or if the previous write still waits at the next
+	--   write, RDY of the bus goes low, and the other bus master repeats the cycle.
+	--   Data that was read is on the bus in the first cycle with RDY high again.
+	--   The CPU goes on while the other bus master waits.
+	--   So another bus master must respect RDY in reads and in writes (65C02, 65816).
+	-- The current memory map of the CPU does not matter.
+	--
+	-- Steps in qclk, "slot" is the start of a RAM slot (cp10):
+	--   ccnt = 29        /MEMSEL seen low
+	--   slot = 30..33    last phi2 falling edge of the CPU at the latest
+	--   slot + 1         CPU off
+	--   slot + 3         address transceivers on
+	--   slot + 6         address taken, transceivers off (56 ns after on)
+	--   slot + 7         A, FA and RWB from the FPGA, or CPU back
+	--   slot + 8..12     read: RAM slot
+	--   slot + 7, 8      video RAM not ready: RDY low (ccnt = 37..41)
+	--   slot + 13        read: data on the bus (ccnt = 43..46 of 54)
+	-- After the end of the bus cycle the CPU is back at ccnt = 5..12.
+
+	ext_match <= '1' when ((ext_addr(19 downto 12) xor ext_start) and ext_size) = x"00"
+			else '0';
+	ext_vram <= ext_ctl(1) and (not(ext_ctl(0)) or ext_addr(19));
+	ext_ma <= (ext_addr(19 downto 12) and not(ext_size)) or (ext_base and ext_size);
+	-- in split mode, bus address A19 selects the RAM, and not also the byte lane
+	ext_lane <= ext_size(7) and ext_base(7) when ext_ctl(1 downto 0) = "11" else ext_ma(19);
+	ext_vaddr <= ext_lane & ext_ma(18 downto 12) & ext_addr(11 downto 0);
+
+	-- video RAM slots: the write goes first, so reads get the new data. CPU accesses
+	-- have a lower priority (v_out_p), so they also get the new data
+	ext_vgrant <= (vwr_req or vrd_req) and not(vreq_ipl) and not(vreq_video);
+
+	vwr_p: process(reset, q50m)
+	begin
+		if (reset = '1' or HAS_EXT_BUS = '0') then
+			vwr_req <= '0';
+			vwr_addr <= (others => '0');
+			vwr_data <= (others => '0');
+			vwr_slot <= '0';
+		elsif (falling_edge(q50m)) then
+			if (cp10 = '1') then
+				vwr_slot <= vwr_req and ext_vgrant;
+				if (ext_vgrant = '1') then
+					vwr_req <= '0';
+				end if;
+			end if;
+			-- the previous write is done here, see EXT_CHECK
+			if (ext_state = EXT_WR_DATA and ccnt = 0 and ext_vram = '1') then
+				vwr_req <= '1';
+				vwr_addr <= ext_vaddr;
+				vwr_data <= cd_in;
+			end if;
+		end if;
+	end process;
+
+	-- like VA_select_d: address and data stay stable for half a qclk after /RAMWE
+	vx_p: process(q50m)
+	begin
+		if (rising_edge(q50m)) then
+			vx_wr <= vwr_slot;
+			vx_data <= vwr_data;
+			if (vwr_slot = '1') then
+				vx_addr <= vwr_addr;
+			else
+				vx_addr <= vrd_addr;
+			end if;
+		end if;
+	end process;
+
+	rdyout <= not(ext_wait);
+
+	ext_p: process(reset, q50m)
+	begin
+		if (falling_edge(q50m)) then
+			nbmemsel_s <= nbmemsel_in;
+		end if;
+
+		if (reset = '1' or HAS_EXT_BUS = '0') then
+			ext_state <= EXT_IDLE;
+			ext_req <= '0';
+			ext_act <= '0';
+			ext_ain <= '0';
+			ext_aout <= '0';
+			ext_dout <= '0';
+			ext_dbuf <= '0';
+			ext_ram <= '0';
+			ext_wr <= '0';
+			ext_rwb <= '1';
+			ext_addr <= (others => '0');
+			ext_data <= (others => '0');
+			ext_wait <= '0';
+			ext_have <= '0';
+			vrd_req <= '0';
+			vrd_slot <= '0';
+			vrd_addr <= (others => '0');
+		elsif (falling_edge(q50m)) then
+			-- video RAM read; also goes on while the CPU has its bus back
+			if (cp10 = '1') then
+				vrd_slot <= '0';
+				if (ext_vgrant = '1' and vwr_req = '0') then
+					vrd_req <= '0';
+					vrd_slot <= '1';
+				end if;
+				if (vrd_slot = '1') then
+					ext_data <= vd_in;
+					ext_have <= '1';
+				end if;
+			end if;
+			-- RDY only goes high early in the bus cycle, so it is high in time
+			-- before the end of this cycle
+			if (ccnt >= 2 and ccnt < 20
+					and vwr_req = '0' and vrd_req = '0' and vrd_slot = '0') then
+				ext_wait <= '0';
+			end if;
+			if (own_state /= OWN_EXT) then
+				ext_wait <= '0';
+				vrd_req <= '0';
+				ext_have <= '0';
+			end if;
+
+			case (ext_state) is
+			when EXT_IDLE =>
+				if (own_state = OWN_EXT and be_in_s(1) = '1' and ccnt = 29 and ext_wait = '0'
+						and nbmemsel_s = '0' and ext_ctl(1 downto 0) /= "00") then
+					ext_req <= '1';
+					ext_state <= EXT_STOP;
+				end if;
+			when EXT_STOP =>
+				-- do_cpu goes low here, so phi2 is and stays high
+				if (cp11 = '1') then
+					ext_state <= EXT_OFF;
+				end if;
+			when EXT_OFF =>
+				if (cp00 = '1') then
+					ext_act <= '1';
+					ext_state <= EXT_ON;
+				end if;
+			when EXT_ON =>
+				if (cp11 = '1') then
+					ext_ain <= '1';
+					ext_state <= EXT_TAKE;
+				end if;
+			when EXT_TAKE =>
+				if (cp01 = '1') then
+					ext_addr <= fa_in & A(11 downto 0);
+					ext_rwb <= brwb_in;
+					ext_ain <= '0';
+					ext_state <= EXT_CHECK;
+				end if;
+			when EXT_CHECK =>
+				-- always at cp11
+				ext_have <= '0';
+				if (ext_match = '0') then
+					-- the CPU can get the next RAM slot
+					ext_act <= '0';
+					ext_req <= '0';
+					ext_state <= EXT_IDLE;
+				else
+					ext_aout <= '1';
+					if (ext_rwb = '1' and ext_vram = '1') then
+						if (ext_have = '1' and vrd_addr = ext_vaddr) then
+							-- repeated cycle, after RDY was low
+							ext_state <= EXT_RD_OUT;
+						else
+							vrd_req <= '1';
+							vrd_addr <= ext_vaddr;
+							ext_state <= EXT_VRD_SLOT;
+						end if;
+					elsif (ext_vram = '1' and vwr_req = '1') then
+						-- write, but the previous one still waits: repeat
+						ext_wait <= '1';
+						ext_state <= EXT_FREE;
+					elsif (ext_rwb = '1') then
+						ext_ram <= '1';
+						ext_state <= EXT_RD_SLOT;
+					else
+						ext_dbuf <= '1';
+						ext_state <= EXT_WR_DATA;
+					end if;
+				end if;
+			when EXT_RD_SLOT =>
+				if (cp10 = '1') then
+					ext_ram <= '0';
+					ext_state <= EXT_RD_DATA;
+				end if;
+			when EXT_RD_DATA =>
+				if (cp10 = '1') then
+					ext_data <= cd_in;
+					ext_state <= EXT_RD_OUT;
+				end if;
+			when EXT_RD_OUT =>
+				ext_have <= '0';
+				ext_dout <= '1';
+				ext_dbuf <= '1';
+				ext_state <= EXT_RD_HOLD;
+			when EXT_RD_HOLD =>
+				-- 37 ns hold time for the other bus master
+				if (ccnt = 2) then
+					ext_dbuf <= '0';
+					ext_state <= EXT_FREE;
+				end if;
+			when EXT_VRD_SLOT =>
+				if (cp10 = '1') then
+					if (ext_vgrant = '1' and vwr_req = '0') then
+						ext_state <= EXT_VRD_DATA;
+					else
+						-- the bus master has to wait, the CPU can go on
+						ext_wait <= '1';
+						ext_state <= EXT_FREE;
+					end if;
+				end if;
+			when EXT_VRD_DATA =>
+				if (cp10 = '1') then
+					ext_state <= EXT_RD_OUT;
+				end if;
+			when EXT_WR_DATA =>
+				if (ccnt = 0) then
+					ext_data <= cd_in;
+					ext_dbuf <= '0';
+					if (ext_vram = '1') then
+						-- vwr_p takes it from here
+						ext_state <= EXT_FREE;
+					else
+						ext_ram <= '1';
+						ext_state <= EXT_WR_SLOT;
+					end if;
+				end if;
+			when EXT_WR_SLOT =>
+				if (cp10 = '1') then
+					ext_ram <= '0';
+					ext_dout <= '1';
+					ext_wr <= '1';
+					ext_state <= EXT_WR_END;
+				end if;
+			when EXT_WR_END =>
+				-- end of the RAM slot; address and data are held one qclk longer
+				if (cp10 = '1') then
+					ext_state <= EXT_FREE;
+				end if;
+			when EXT_FREE =>
+				ext_aout <= '0';
+				ext_dout <= '0';
+				ext_wr <= '0';
+				ext_state <= EXT_CPU;
+			when EXT_CPU =>
+				-- the CPU can get the next RAM slot
+				if (cp11 = '1') then
+					ext_act <= '0';
+					ext_req <= '0';
+					ext_state <= EXT_IDLE;
+				end if;
+			end case;
+		end if;
+	end process;
+	
+	fa_z <= ext_act and not(ext_aout);
 	
 	------------------------------------------------------
 	-- video
@@ -1158,12 +1683,32 @@ begin
 			hdmi_on <= '0';
 			i2c_rst_tgl <= '0';
 			reg_bank_sel <= x"e8";
+			ext_size <= (others => '0');
+			ext_start <= (others => '0');
+			ext_base <= (others => '0');
+			ext_ctl <= (others => '0');
 		elsif (falling_edge(phi2_int) and sel0='1' and rwb_in='0') then
 			if (ca_in(3 downto 0) = x"0") then
-				-- register bank select: only $e8, $00, $fe, $ff are valid values
-				if (D = x"e8" or D = x"00" or D = x"fe" or D = x"ff") then
+				-- register bank select: only $e8, $00, $fe, $ff are valid values,
+				-- and $fd on boards with HAS_EXT_BUS
+				if (D = x"e8" or D = x"00" or D = x"fe" or D = x"ff"
+						or (D = x"fd" and HAS_EXT_BUS = '1')) then
 					reg_bank_sel <= D;
 				end if;
+			elsif (reg_bank_sel = x"fd" and HAS_EXT_BUS = '1') then
+				-- memory window for other bus masters
+				case (ca_in(3 downto 0)) is
+				when x"1" =>
+					ext_size <= D;
+				when x"2" =>
+					ext_start <= D;
+				when x"3" =>
+					ext_base <= D;
+				when x"5" =>
+					ext_ctl <= D(2 downto 0);
+				when others =>
+					null;
+				end case;
 			elsif (ca_in(3 downto 0) = x"B" and reg_bank_sel = x"ff") then
 				-- $E80B: high 32k bank, CPU address bits 22-15 of the 32k page
 				-- mapped to $8000-$ffff of bank 0 (same values as $e802)
@@ -1228,7 +1773,8 @@ begin
 		vis_80_in, screenb0, isnocolmap, vis_enable, lockb0, boot, is8296, 
 		wp_rom9, wp_roma, wp_romb, wp_rompet, lowbank, hibank, mode,
 		bus_window_9, bus_window_c, bus_win_9_is_io, bus_win_c_is_io,
-		vidblock, page9_map, hdmi_on, vsize, hpd_s--, pageA_map
+		vidblock, page9_map, hdmi_on, vsize, hpd_s, --, pageA_map
+		ext_size, ext_start, ext_base, ext_ctl
 	)
 		variable name_idx: integer range 0 to 14;
 	begin
@@ -1298,6 +1844,16 @@ begin
 					name_idx := to_integer(unsigned(ca_in(3 downto 0))) - 1;
 					s0_d <= BOARD_BYTES(name_idx);
 				end if;
+			elsif (reg_bank_sel = x"fd" and HAS_EXT_BUS = '1') then
+				-- Bank $fd: memory window for other bus masters
+				case (ca_in(3 downto 0)) is
+				when x"0" => s0_d <= x"fd";         -- register bank select
+				when x"1" => s0_d <= ext_size;      -- compared bits of A12-A19
+				when x"2" => s0_d <= ext_start;     -- bus address A12-A19
+				when x"3" => s0_d <= ext_base;      -- internal address A12-A19
+				when x"5" => s0_d(2 downto 0) <= ext_ctl;
+				when others => s0_d <= (others => '0');	-- $e804: reserved for A16-A23
+				end case;
 			elsif (reg_bank_sel = x"00") then
 				-- Bank $00: $e800 = $00; $e801-$e80f = hardware info
 				case (ca_in(3 downto 0)) is
@@ -1337,6 +1893,8 @@ begin
 					VA_select <= VRA_IPL;
 				elsif (vreq_video = '1') then
 					VA_select <= VRA_VIDEO;
+				elsif (ext_vgrant = '1') then
+					VA_select <= VRA_EXT;
 				elsif (vreq_dac = '1') then
 					VA_select <= VRA_DAC;
 				elsif (vreq_cpu = '1') then
@@ -1350,6 +1908,8 @@ begin
 					FA_select <= FRA_IPL;
 				elsif (vreq_cpu = '1') then
 					FA_select <= FRA_CPU;
+				elsif (ext_ram = '1') then
+					FA_select <= FRA_EXT;
 				else
 					FA_select <= FRA_NONE;
 				end if;
@@ -1374,6 +1934,10 @@ begin
 					nvramsel_int <= not(m_vramsel_out);
 					wait_ram <= '0';
 					ramrwb_int <= rwb_in or not( m_vramsel_out );
+				when VRA_EXT =>
+					nvramsel_int <= '0';
+					wait_ram <= m_vramsel_out;
+					ramrwb_int <= not(vx_wr);
 				when others =>
 					nvramsel_int <= '0';
 					wait_ram <= m_vramsel_out;
@@ -1385,21 +1949,27 @@ begin
 					nframsel_int <= '0';
 				when FRA_CPU =>
 					nframsel_int <= not(m_framsel_out);
+				when FRA_EXT =>
+					nframsel_int <= '0';
 				when others =>
 					nframsel_int <= '1';
 				end case;
 
 				-- byte lanes, set together with the chip selects and held until
 				-- the next slot's cp01 (so they never change while a chip is
-				-- selected). Upper lane only for CPU accesses to $20-$2F;
-				-- IPL, video, DAC and sprites always use the lower lane.
+				-- selected). Upper lane only for CPU accesses to $20-$2F and for
+				-- another bus master; IPL, video, DAC and sprites always use the lower lane.
 				if (HAS_EXT_RAM = '1' and VA_select = VRA_CPU) then
 					vhi_int <= m_ublane;
+				elsif (HAS_EXT_BUS = '1' and VA_select = VRA_EXT) then
+					vhi_int <= vx_addr(19);
 				else
 					vhi_int <= '0';
 				end if;
 				if (HAS_EXT_RAM = '1' and FA_select = FRA_CPU) then
 					fhi_int <= m_ublane;
+				elsif (HAS_EXT_BUS = '1' and FA_select = FRA_EXT) then
+					fhi_int <= ext_lane;
 				else
 					fhi_int <= '0';
 				end if;
@@ -1417,7 +1987,8 @@ begin
 
 	
 	v_out_p2: process(q50m, memclk, VA_select, reset,
-			ipl_va, ca_in, ma_out, dac_dma_addr, va_out, VA_select_d)
+			ipl_va, ca_in, ma_out, dac_dma_addr, va_out, VA_select_d, FA_select_d,
+			ext_act, ext_aout, ext_wr, ext_ma, ext_addr, vx_addr)
 	begin
 
 		-- keep VA, ramrwb etc stable one half qclk cycle after
@@ -1452,6 +2023,18 @@ begin
 				rwb <= 'Z';
 			end case;
 
+			if (ext_act = '1') then
+				-- access by another bus master (ext_p)
+				cpu_nbe <= '1';
+				if (ext_aout = '1') then
+					A <= ext_ma(15 downto 12) & ext_addr(11 downto 0);
+					FA <= '0' & ext_ma(18 downto 15);	-- A19 selects the byte lane
+					rwb <= not(ext_wr);
+				else
+					FA <= (others => 'Z');
+				end if;
+			end if;
+
 			case (VA_select_d) is
 			when VRA_IPL =>
 				VA(7 downto 0) <= ipl_va;
@@ -1459,6 +2042,8 @@ begin
 			when VRA_CPU =>
 				VA(7 downto 0) <= ca_in (7 downto 0);
 				VA(18 downto 8) <= ma_out (18 downto 8);
+			when VRA_EXT =>
+				VA <= vx_addr(18 downto 0);
 			when VRA_DAC =>
 				VA <= dac_dma_addr(18 downto 0);
 			when VRA_VIDEO =>  
@@ -1482,11 +2067,15 @@ begin
 			
 	-- data transfer between CPU data bus and video/memory data bus
 	vd_out_p: process(spi_dout, D, VA_select_d, FA_select_d, ramrwb_int, m_vramsel_out, vhi_int,
-			vd_in, rwb_in, phi2_int, spi_cs, vid_sel, vd_out, dac_sel, dac_dout, sel0, i2c_sel, reg_dout)
+			vd_in, rwb_in, phi2_int, spi_cs, vid_sel, vd_out, dac_sel, dac_dout, sel0, i2c_sel, reg_dout,
+			ext_act, ext_dout, ext_data, vx_wr, vx_data, vx_addr)
 	begin
-		-- upper byte of the video RAM data bus: CPU writes to $28-$2F only
+		-- upper byte of the video RAM data bus: CPU writes to $28-$2F, and writes
+		-- of another bus master
 		if (HAS_EXT_RAM = '1' and VA_select_d = VRA_CPU and ramrwb_int = '0' and vhi_int = '1') then
 			VDH <= D;
+		elsif (HAS_EXT_BUS = '1' and VA_select_d = VRA_EXT and vx_wr = '1' and vx_addr(19) = '1') then
+			VDH <= vx_data;
 		else
 			VDH <= (others => 'Z');
 		end if;
@@ -1495,6 +2084,12 @@ begin
 		when VRA_CPU =>
 			if (ramrwb_int = '0') then
 				VD <= D;
+			else
+				VD <= (others => 'Z');
+			end if;
+		when VRA_EXT =>
+			if (vx_wr = '1') then
+				VD <= vx_data;
 			else
 				VD <= (others => 'Z');
 			end if;
@@ -1532,6 +2127,15 @@ begin
 				D <= (others => 'Z');
 			end if;
 		end case;
+
+		if (ext_act = '1') then
+			-- access by another bus master (ext_p)
+			if (ext_dout = '1') then
+				D <= ext_data;
+			else
+				D <= (others => 'Z');
+			end if;
+		end if;
 		
 	end process;
 	

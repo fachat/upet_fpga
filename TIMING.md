@@ -64,7 +64,22 @@ CPUs are faster than the datasheet maximum.
   module (`cshort`).
 - Bogus cycles in slow modes: internal cycles were released based on the VDA/VPA
   of the cycle that had just ended, so real fetches after an internal cycle ran
-  at full speed. Now only released while the CPU waits (`do_cpu = '0'`).
+  at full speed. Now only released while phi2 is high, i.e. VDA/VPA show the
+  cycle to be released.
+- Slow modes (1, 2, 4 MHz): phi2 fell one RAM slot after the trigger, before the
+  slot of the CPU, which then was the first one of the next cycle. The CPU read
+  the data from the open D lines, up to 1 us later. Now phi2 falls at the end of
+  the CPU slot (`cpu_slot`), as at full speed. Internal cycles released early no
+  longer use up a trigger.
+- HDMI: display enable and syncs changed on the rising qclk edge, together with the
+  pixel clock that samples them. The hold time depended on the router (missed by
+  0.03 ns on the Ulti-PET 1.3a HDMI). Now registered on falling qclk in the
+  shells, as the colours already were.
+- MicroPET 3.1a: placer cost table 2 instead of 1 (`micropet31a.tcl`, `.xise`),
+  as `/RAMWE` missed its 12 ns by 0.13 ns with 1. If this constraint fails
+  again, try other values.
+- Ultra-CPU 3.1a: constraints for the CS/A bus transceivers and the bus address,
+  which is now taken 56 ns after the transceivers are on (was 37 ns).
 - IPL: the RAM address changed on the same edge that released `/RAMWE`
   (~0.5 ns margin); now `ipl_va` changes on F1. An extra IPL slot after the
   end of the load overwrote the last boot byte (`$0FFFF`) with `$00`; now
@@ -150,11 +165,13 @@ RAM rather than failing a timing check.
   driven to Fast RAM over A/D/RWB becomes an FPGA output with its own output
   timing, a natural place for IOB registers.
 - **External bus master (`/BE` low).** An external master drives address, data
-  and R/W relative to its own bus timing (CS/A phi2, 1 MHz), asynchronous to
-  qclk. The FPGA has to capture these inputs and run a VRAM/Fast RAM slot for
-  them. That brings back externally timed inputs, now from the bus: registered
-  input capture (IOB input registers, synchronised to qclk) is the natural
-  design, and points 3 and 4 apply to this path instead of the CPU.
+  and R/W relative to the bus clock (CS/A phi2, 1 MHz), which comes from this
+  board, but with unknown delays to qclk. Giving the bus away and taking it back
+  is implemented for the Ultra-CPU 3.1a (`HAS_EXT_BUS` in `Top.vhd`), and the
+  access to the fast RAM too (`ext_p`): address and data are taken into registers
+  on fixed qclk edges of the bus cycle, with 37 ns or more of setup time, and the
+  RAM slot runs from these registers. VRAM accesses use the next slot that the
+  video logic does not need; RDY of the bus goes low if this takes too long.
 
 Suggested order when revisiting: point 1 on its own; then the slot timing for
 the internal 65C02 and the external bus master together, which covers

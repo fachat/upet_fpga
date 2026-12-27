@@ -167,23 +167,6 @@ begin
 	end process;
 
 	---------------------------------------------------------------------------
-	-- the charge on the CPU data bus: at 1, 2 and 4 MHz phi2 stays high for a
-	-- long time after the RAM access, and the read value is held by the bus
-	-- capacitance until phi2 falls. Model it as a weak keeper.
-	keeper_p: process
-	begin
-		D <= (others => 'Z');
-		loop
-			wait on D;
-			for i in D'range loop
-				if D(i) = '0' or D(i) = 'L' then D(i) <= 'L';
-				elsif D(i) = '1' or D(i) = 'H' then D(i) <= 'H';
-				end if;
-			end loop;
-		end loop;
-	end process;
-
-	---------------------------------------------------------------------------
 	-- 65816 bus-cycle model
 	---------------------------------------------------------------------------
 	cpu_p: process
@@ -202,7 +185,7 @@ begin
 			wait for 3 ns;			-- bank hold, then data / turn-around
 			if wr then D <= data; else D <= (others => 'Z'); end if;
 			wait until falling_edge(phi2);
-			result := D;
+			result := D'delayed(1 ns);	-- must be driven until phi2 falls
 			wait for 5 ns;			-- data hold
 			D <= (others => 'Z');
 			vda <= '0';

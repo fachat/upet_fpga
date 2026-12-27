@@ -416,9 +416,8 @@ begin
         tmds_d2_n  => hdmi_d2_n
     );
 
-	de_s <= dispen;
-	hdmi_hsync <= not(vga_hsync);
-	hdmi_vsync <= not(vga_vsync);
+	hdmi_hsync <= not(hsync_s);
+	hdmi_vsync <= not(vsync_s);
 	hdmi_bypass <= not(hdmi_mode);
 	
     -- Colour: Top's 6-bit pixel (2 bits per colour) expanded to 8 bits.
@@ -428,6 +427,13 @@ begin
     video_gen_p : process(q50m)
     begin
 		  if (falling_edge(q50m)) then
+				-- Top changes these on the rising q50m edge, i.e. together with the
+				-- rising edge of the 27 MHz pixel clock that samples them. Half a
+				-- q50m period later there is no hold time problem between the two
+				-- clocks, and the same pixel clock edge samples the same value.
+				de_s <= dispen;
+				hsync_s <= vga_hsync;
+				vsync_s <= vga_vsync;
 				if (dotclk0 = '0') then
 					r_s <= v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4);
 					g_s <= v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2);
@@ -437,6 +443,6 @@ begin
 	end process;
 
 	-- VGA mode on the HDMI pins: syncs and the 6 colour bits as levels
-	vga_pins <= v_out(4) & v_out(5) & v_out(2) & v_out(3) & v_out(0) & v_out(1) & vga_hsync & vga_vsync;
+	vga_pins <= v_out(4) & v_out(5) & v_out(2) & v_out(3) & v_out(0) & v_out(1) & hsync_s & vsync_s;
 
 end Behavioral;

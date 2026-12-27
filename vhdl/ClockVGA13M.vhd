@@ -48,6 +48,12 @@ entity Clock is
 	   cphi2	: out std_logic;
 	   chold	: out std_logic;
 	   csetup: out std_logic;
+	   -- the CS/A bus may be given to another bus master: cphi2 is low, and
+	   -- stays low for at least 5 more qclk
+	   chandover: out std_logic;
+	   -- position in the bus cycle, changes on rising qclk. On the falling qclk
+	   -- edge with ccnt = 27, cphi2 goes high, with ccnt = 0 it goes low
+	   ccnt	: out std_logic_vector(5 downto 0);
 	   
 	   dotclk: out std_logic_vector(3 downto 0); -- 1x, 1/2, 1/4, 1/8 pixel clock for video
 	   
@@ -126,6 +132,8 @@ begin
 		end if;
 	end process;
 	
+	ccnt <= clk_cnt;
+
 	out_p: process(qclk, reset, clk_cnt, dotclk_int)
 	begin
 		if (falling_edge(qclk)) then
@@ -233,6 +241,13 @@ begin
 				csetup <= '1';
 			else
 				csetup <= '0';
+			end if;
+			
+			-- first 21 of the 27 qclk of cphi2 low (see bus_own_p in Top)
+			if (clk_cnt < 21) then
+				chandover <= '1';
+			else
+				chandover <= '0';
 			end if;
 			
 			----------------- 

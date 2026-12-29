@@ -35,10 +35,11 @@ entity ShellUltraHdmi is
 	Generic (
 		NUM_SPRITES:  integer := 8;
 		BOARD_NAME:   string  := "UPet";
-		HWID_L:       std_logic_vector(7 downto 0) := x"80";
-		HWID_H:       std_logic_vector(7 downto 0) := x"81";
-		HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"01";
-		HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02"
+		-- hardware information in register bank 0, see README.md
+		HWID_L:       std_logic_vector(7 downto 0) := x"12";	-- Ultra-CPU, XC6SLX25
+		HWID_H:       std_logic_vector(7 downto 0) := x"af";
+		HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"30";	-- 3.0
+		HW_REV_MINOR: std_logic_vector(7 downto 0) := x"03"	-- HDMI and additional RAM
 	);
     Port ( 
 	-- clock
@@ -132,8 +133,13 @@ entity ShellUltraHdmi is
 	   spi_amosi : out std_logic;
 	   nldac : out std_logic;
 	   
-	   i2c_sda : inout std_logic;
-	   i2c_scl : inout std_logic
+	-- I2C busses, open drain; numbers as in the control register of the
+	-- built-in I2C switch: 0 = keyboard/internal, 1 = UEXT, 2 = CS/A bus,
+	-- 3 = HDMI DDC (via the HDMI re-driver U3)
+	   i2c_sda : inout std_logic_vector(3 downto 0);
+	   i2c_scl : inout std_logic_vector(3 downto 0);
+	-- /RESET for an external I2C switch, open drain
+	   ni2c_rst : out std_logic
 	 );
 end ShellUltraHdmi;
 
@@ -159,7 +165,8 @@ architecture Behavioral of ShellUltraHdmi is
 			HWID_H:       std_logic_vector(7 downto 0) := x"81";
 			HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"01";
 			HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02";
-			HAS_EXT_RAM:  std_logic := '0'
+			HAS_EXT_RAM:  std_logic := '0';
+			HAS_I2C:      std_logic := '0'
 		);
     	Port ( 
 	-- clock
@@ -242,7 +249,17 @@ architecture Behavioral of ShellUltraHdmi is
 	   nvlb : out std_logic;
 	   nvub : out std_logic;
 	   nframlb : out std_logic;
-	   nframub : out std_logic
+	   nframub : out std_logic;
+
+	-- I2C busses (HAS_I2C)
+	   i2c_sda : inout std_logic_vector(3 downto 0);
+	   i2c_scl : inout std_logic_vector(3 downto 0);
+
+	-- HDMI hot plug detect
+	   hdmi_hpd : in std_logic;
+
+	-- reset for an external I2C switch
+	   ni2c_rst : out std_logic
 				
 	 );
 	end component;
@@ -328,7 +345,7 @@ begin
     spi_nsel3 <= '0' when spi_sela = '1' and spi_selb = '1' and spi_selc = '0' else '1';
     spi_nsel4 <= '0' when spi_sela = '0' and spi_selb = '0' and spi_selc = '1' else '1';
     spi_nsel5 <= '0' when spi_sela = '1' and spi_selb = '0' and spi_selc = '1' else '1';
-    spi_fpga_boot <= '0' when spi_sela = '1' and spi_selb = '1' and spi_selc = '0' else '1';
+    spi_fpga_boot <= '0' when spi_sela = '0' and spi_selb = '1' and spi_selc = '1' else '1';
 	
 	-- clock the reset signal
 	res_p: process(q50m, nres)
@@ -346,7 +363,8 @@ begin
 		HWID_H       => HWID_H,
 		HW_REV_MAJOR => HW_REV_MAJOR,
 		HW_REV_MINOR => HW_REV_MINOR,
-		HAS_EXT_RAM  => '1'
+		HAS_EXT_RAM  => '1',
+		HAS_I2C      => '1'
 	)
 	port map (
 	-- clock
@@ -429,7 +447,17 @@ begin
 	nvlb,
 	nvub,
 	nframlb,
-	nframub
+	nframub,
+
+	-- I2C master at $e80c-$e80f, behind the I2C switch
+	i2c_sda,
+	i2c_scl,
+
+	-- readable in $e807 bit 4
+	hdmi_hpd_src,
+
+	-- write 1 to $e807 bit 4
+	ni2c_rst
 	);
 
     hdmi : HdmiConverter
@@ -459,9 +487,8 @@ begin
         tmds_d2_n  => hdmi_d2_n
     );
 
-	de_s <= dispen;
-	hdmi_hsync <= not(vga_hsync);
-	hdmi_vsync <= not(vga_vsync);
+	hdmi_hsync <= not(hsync_s);
+	hdmi_vsync <= not(vsync_s);
 	hdmi_bypass <= '0';	-- always HDMI on this board
 	
     -- Colour: Top's 6-bit pixel (2 bits per colour) expanded to 8 bits.
@@ -471,6 +498,13 @@ begin
     video_gen_p : process(q50m)
     begin
 		  if (falling_edge(q50m)) then
+				-- Top changes these on the rising q50m edge, i.e. together with the
+				-- rising edge of the 27 MHz pixel clock that samples them. Half a
+				-- q50m period later there is no hold time problem between the two
+				-- clocks, and the same pixel clock edge samples the same value.
+				de_s <= dispen;
+				hsync_s <= vga_hsync;
+				vsync_s <= vga_vsync;
 				if (dotclk0 = '0') then
 					r_s <= v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4) & v_out(5) & v_out(4);
 					g_s <= v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2) & v_out(3) & v_out(2);
@@ -480,6 +514,6 @@ begin
 	end process;
 
 	-- VGA mode on the HDMI pins: syncs and the 6 colour bits as levels
-	vga_pins <= v_out(4) & v_out(5) & v_out(2) & v_out(3) & v_out(0) & v_out(1) & vga_hsync & vga_vsync;
+	vga_pins <= v_out(4) & v_out(5) & v_out(2) & v_out(3) & v_out(0) & v_out(1) & hsync_s & vsync_s;
 
 end Behavioral;

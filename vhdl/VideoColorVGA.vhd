@@ -229,6 +229,9 @@ architecture Behavioral of Video is
 	signal sr_crsr: std_logic;
 	signal sr_blink: std_logic;
 	signal sr_odd: std_logic;
+	-- multicolour (2-bit) mode for the character in attr_buf resp. in the shift register
+	signal attr_is_mc: std_logic;
+	signal sr_is_mc: std_logic;
 
 	-- geo signals
 	--
@@ -937,8 +940,13 @@ begin
 		end if;
 	end process;
 	
+	-- In multicolour text mode, attribute bit 5 enables multicolour per character.
+	-- In multicolour hires mode it is part of the background colour, and all is multicolour.
+	attr_is_mc <= mode_attrib and mode_extended and (attr_buf(5) or mode_bitmap);
+	
 	char_buf_p: process(qclk, chr_fetch_int, attr_fetch_int, pxl_fetch_int, VRAM_D, qclk, 
-		mode_rev, sr_crsr, sr_blink, mode_attrib, mode_extended, attr_buf, cblink_active, uline_active)
+		mode_rev, sr_crsr, sr_blink, mode_attrib, mode_extended, mode_bitmap, attr_buf, attr_is_mc, 
+		cblink_active, uline_active)
 	begin
 
 		if (falling_edge(qclk)) then
@@ -980,7 +988,8 @@ begin
 						sr_underline_p <= '1';
 					end if;
 				else -- extended == 1			
-					if (attr_buf(5) = '0' and ((attr_buf(6) = '1') 			-- reverse attribute
+					-- only characters without multicolour have reverse and blink attributes
+					if (attr_is_mc = '0' and ((attr_buf(6) = '1') 			-- reverse attribute
 						xor (attr_buf(4) = '1' and			-- blink
 							cblink_active = '1'))) then
 						sr_blink <= '1';
@@ -1010,10 +1019,11 @@ begin
 		if (falling_edge(qclk)) then
 			if (pxl_ce_10 = '1' and (sr_fetch_int = '1')) then
 				sr_attr <= attr_buf;
+				sr_is_mc <= attr_is_mc;
 				sr(6 downto 0) <= sr_buf (6 downto 0);
 				sr_odd <= '0';
 				
-				if (mode_attrib = '1' and mode_extended = '1') then
+				if (attr_is_mc = '1') then
 					-- multicolour (2-bit colour mode)
 					is_outbit(1) <= sr_buf(7);
 					is_outbit(0) <= sr_buf(6);
@@ -1051,7 +1061,7 @@ begin
 				sr(0) <= '1';
 				sr_odd <= not(sr_odd);
 				
-				if (mode_attrib = '1' and mode_extended = '1') then
+				if (sr_is_mc = '1') then
 					if (sr_odd = '1') then
 						-- multicolour (2-bit colour mode)
 						is_outbit(1) <= sr(6);
@@ -1066,7 +1076,7 @@ begin
 		end if;
 	end process;
 					
-	rasterout_p: process(qclk, dotclk, sr, x_border, y_border, dispen, mode_extended, mode_attrib, sr_attr, col_border, is_outbit, 
+	rasterout_p: process(qclk, dotclk, sr, x_border, y_border, dispen, mode_extended, mode_attrib, mode_bitmap, sr_is_mc, sr_attr, col_border, is_outbit, 
 		col_bg0, col_fg, col_bg1, col_bg2)
 	begin
 		if (falling_edge(qclk) and dotclk(0) = '0') then -- and (is_80 = '1' or dotclk(1) = '1')) then
@@ -1095,11 +1105,24 @@ begin
 				else
 					raster_outbit <= sr_attr(3 downto 0);
 				end if;
+			elsif (sr_is_mc = '0') then
+				-- MULTICOLOUR TEXT MODE, character without multicolour (attribute bit 5 = 0)
+				if (is_outbit(0) = '0') then
+					raster_outbit <= col_bg0;
+					raster_isbg <= '1';
+				else
+					raster_outbit <= sr_attr(3 downto 0);
+				end if;
 			else
 				-- MULTICOLOUR MODE
 				case (is_outbit) is
 				when "00" =>
-					raster_outbit <= sr_attr(7 downto 4);
+					if (mode_bitmap = '1') then
+						-- hires: background colour from the attribute
+						raster_outbit <= sr_attr(7 downto 4);
+					else
+						raster_outbit <= col_bg0;
+					end if;
 					raster_isbg <= '1';
 				when "01" =>
 					raster_outbit <= col_bg1;
@@ -1269,7 +1292,8 @@ begin
 	a_out(12) 		<= 
 							spr_vmem_addr(12)				when spr_vmem_fetch = '1' else
 							attr_addr(12)					when attr_fetch_int = '1' else
-							is_graph						when crom_fetch_int = '1' else
+							-- attribute bit 7 selects the alternate character set (not in full colour mode)
+							is_graph xor (mode_attrib and attr_buf(7))	when crom_fetch_int = '1' else
 							vid_addr(12);
 
 	a_out(15 downto 13) <= 
@@ -1477,15 +1501,25 @@ begin
 	
 	pbr_diB <= "00000000";
 	
-	-- block ram uses rising edge on clk signal
-	pbr_clkA <= not(dotclk(1));
+	-- block ram uses rising edge on clk signal, i.e. this is the falling qclk edge.
+	-- memclk is dotclk(1), and at full speed a CPU cycle ends when it goes low
+	pbr_clkA <= not(qclk);
 	
-	pbr_enA <= '1' when crtc_sel = '1' 
+	-- Read when memclk goes high, in the middle of the CPU cycle, so the data is there
+	-- before the cycle ends. This is done in each cycle, so only the address, but
+	-- not the select signal has to be stable at this time.
+	-- Write when memclk goes low, at the end of the CPU cycle.
+	-- (Before, reads were done at the end of the cycle as well. The CPU then got the
+	-- data of the previous read access.)
+	pbr_weA <= '1' when crtc_sel = '1' 
 							and crtc_is_data = '1' 
 							and window_palette_access = '1'
+							and crtc_rwb = '0'
+							and dotclk(1 downto 0) = "11"
 					else '0';
 					
-	pbr_weA <= not(crtc_rwb);
+	pbr_enA <= '1' when dotclk(1 downto 0) = "01" or pbr_weA = '1'
+					else '0';
 	
 	pbr_addrA(3 downto 0) <= window_palette_index;
 	pbr_addrA(4) <= window_palette_alt;

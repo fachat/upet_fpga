@@ -169,7 +169,6 @@ architecture Behavioral of palette_bram is
 	
 	signal readA : std_logic_vector(WIDTHA-1 downto 0):= (others => '0');
 	signal readB : std_logic_vector(WIDTHB-1 downto 0):= (others => '0');
-	signal regA : std_logic_vector(WIDTHA-1 downto 0):= (others => '0');
 	signal regB : std_logic_vector(WIDTHB-1 downto 0):= (others => '0');
 
 begin
@@ -183,7 +182,6 @@ begin
 					readA <= ram(conv_integer(addrA));
 				end if;
 			end if;
-			regA <= readA;
 		end if;
 	end process;
 		
@@ -205,7 +203,8 @@ begin
 		end if;
 	end process;
 	
-	doA <= regA;
+	-- no output register: the CPU needs the data in the same cycle
+	doA <= readA;
 	doB <= regB;
 	
 end behavioral;

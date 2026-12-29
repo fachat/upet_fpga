@@ -94,7 +94,7 @@ NET E			LOC=P21 | IOSTANDARD = LVTTL;
 
 NET PHI2		LOC=P99 | IOSTANDARD = LVTTL;
 
-NET RDY			LOC=P32 | IOSTANDARD = LVTTL;
+NET RDY			LOC=P32 | IOSTANDARD = LVTTL | PULLUP;	# the pull-up in the CPU is only 2-20 uA
 
 NET NSEL1		LOC=P93 | IOSTANDARD = LVTTL;	# /IOSEL
 NET NSEL2		LOC=P92 | IOSTANDARD = LVTTL;
@@ -258,12 +258,13 @@ TIMEGRP "cpu_in_all" OFFSET = IN 12.0 ns VALID 18 ns BEFORE "q50m" RISING;
 # On 2.1a: 9.77 ns measured (guard 10.3 ns). With phi2 clock-to-pad 11.47 ns
 # that means the CPU must drive A/VDA/VPA/RWB within
 #   37.04 - 9.77 - 11.47 = 15.8 ns of phi2 falling at the pin.
-# This board (build 2026-12-22): 7.06 ns measured, guard +0.5 ns; see
+# This board: 7.06 ns measured in the build of 2026-12-22, 7.63 ns on 2026-12-27.
+# Guard at the larger value + ~0.5 ns; 37.04 - 8.2 - 12 = 16.8 ns for the CPU; see
 # TIMING.md for the resulting CPU address budget.
 INST "top_c/nvramsel_int"	TNM = "slot_ffs";
 INST "top_c/nframsel_int"	TNM = "slot_ffs";
 INST "top_c/ramrwb_int"	TNM = "slot_ffs";
-TIMEGRP "cpu_in_all" OFFSET = IN 7.6 ns VALID 18 ns BEFORE "q50m" TIMEGRP "slot_ffs" FALLING;
+TIMEGRP "cpu_in_all" OFFSET = IN 8.2 ns VALID 18 ns BEFORE "q50m" TIMEGRP "slot_ffs" FALLING;
 
 #----------------------------------------------------------------------------
 # SRAM control and phi2 outputs  [REQ]

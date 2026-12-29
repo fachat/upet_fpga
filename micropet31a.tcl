@@ -303,7 +303,7 @@ proc set_process_props {} {
    project set "Extra Cost Tables" "0" -process "Map"
    project set "LUT Combining" "Off" -process "Map"
    project set "Combinatorial Logic Optimization" "false" -process "Map"
-   project set "Starting Placer Cost Table (1-100)" "1" -process "Map"
+   project set "Starting Placer Cost Table (1-100)" "2" -process "Map"
    project set "Power Reduction" "Off" -process "Map"
    project set "Report Fastest Path(s) in Each Constraint" "true" -process "Generate Post-Place & Route Static Timing"
    project set "Generate Datasheet Section" "true" -process "Generate Post-Place & Route Static Timing"

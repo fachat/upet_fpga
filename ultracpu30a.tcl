@@ -231,6 +231,7 @@ proc add_source_files {} {
 
    puts "$myScript: Adding sources to project..."
 
+   xfile add "cbmio/petio/pca9665_master.vhd"
    xfile add "pinouts/pinoutUCPU30a.ucf"
    xfile add "vhdl/ClockVGA13M.vhd"
    xfile add "vhdl/DAC.vhd"
@@ -249,6 +250,7 @@ proc add_source_files {} {
    xfile add "vhdl/VideoVBorder.vhd"
    xfile add "vhdl/VideoVGACanvas54m.vhd"
    xfile add "vhdl/palette_bram.vhd"
+   xfile add "vhdl/tca9548a.vhd"
 
    # Set the Top Module as well...
    project set top "Behavioral" "ShellUltraHdmi"

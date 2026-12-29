@@ -149,8 +149,11 @@ begin
 	enable_p: process (h_enable)
 	begin
 		if (falling_edge(h_enable)) then
+			-- The display window starts in the rasterline after vsync_pos, so the inverted
+			-- bit 0 of vsync_pos lines up the (two rasterlines high) sprite pixels
+			-- with those of the display
 			if (s_enabled = '1' and (
-					(is_tv = '0' and y_addr(9 downto 1) = y_pos(9 downto 1) and y_addr(0) = vsync_pos0)
+					(is_tv = '0' and y_addr(9 downto 1) = y_pos(9 downto 1) and y_addr(0) = not(vsync_pos0))
 					or (is_tv = '1' and y_addr(9) = '0' and y_addr(8 downto 0) = y_pos(9 downto 1))
 					)) then
 				enabled_int <= '1';
@@ -268,14 +271,16 @@ begin
 						when "00" =>
 							outbits(3 downto 0) <= bgcol;
 							ison_int <= '0';
-						when "01" => 
+						-- order as in the VIC-II. Note: cur(0) is the left bit, so
+						-- cur is the reversed bit pair
+						when "10" =>	-- bit pair 01: multicolour 0 (r46)
 							outbits(3 downto 0) <= mcol1;
 							ison_int <= '1';
-						when "10" => 
-							outbits(3 downto 0) <= mcol2;
-							ison_int <= '1';
-						when "11" => 
+						when "01" =>	-- bit pair 10: individual sprite colour
 							outbits(3 downto 0) <= fgcol;
+							ison_int <= '1';
+						when "11" =>	-- bit pair 11: multicolour 1 (r47)
+							outbits(3 downto 0) <= mcol2;
 							ison_int <= '1';
 						when others =>
 							ison_int <= '0';

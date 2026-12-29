@@ -16,7 +16,8 @@ In these boards the FPGA sits between the 65816 CPU and the Video (Media) RAM. I
 the video RAM access it provides the timing and memory mapping and controls select signals
 for RAM directly connected to the CPU, a CS/A bus, and/or specific select signals
 for PET I/O chips. Also, it provides a DMA engine for DAC audio output, and an
-SPI interface for various other devices.
+SPI interface for various other devices. On the Ultra-CPU 3.0A and 3.1A it also has an 
+I2C interface for four I2C busses (keyboard, UEXT, CS/A bus and HDMI).
 
 ![Micro-PET architecture](images/upet-system-architecture.png)
 
@@ -41,7 +42,7 @@ This is an overview on the address ranges and FPGA register set:
 - $e800-$e807: System control ports (built-in, see below)
 - $e808-$e80a: [SPI interface](SPI.md), built-in to the FPGA
 - $e80b: High 32k bank (system control port, built-in, see below)
-- $e80c-$e80f: BUS: I2C interface 
+- $e80c-$e80f: BUS: [I2C interface](I2C.md); built-in to the FPGA on the Ultra-CPU 3.0A and 3.1A, with a switch for four I2C busses
 - $e810-$e813: BUS: PET PIA 1 (directly in the Micro-PET)
 - $e818-$e81f: BUS: UART 1 for RS232
 - $e820-$e823: BUS: PET PIA 2 (directly in the Micro-PET)
@@ -86,6 +87,8 @@ started by Daniel Lehenbauer.
 Currently only these banks are supported:
 
 - $ff - legacy Micro-/Ulti-PET page, with registers as described here.
+- $fd - memory window for other bus masters, only on the Ultra-CPU 3.1A.
+  See [below](#other-bus-masters-on-the-csa-bus-ultra-cpu-31a)
 
 #### Hardware detection (goal, not yet implemented)
 
@@ -130,7 +133,8 @@ HW_MINOR (feature level):
 - $02: HDMI video output
 - $03: HDMI and additional RAM (Ultra-CPU 3.0, additional RAM not yet utilized)
 
-Examples: Ulti-PET 1.3a = HWID $af21, HW_MAJOR $13, HW_MINOR $01; Ultra-CPU 3.0a = HWID $af12, HW_MAJOR $30, HW_MINOR $03.
+Examples: Ulti-PET 1.3a = HWID $af21, HW_MAJOR $13, HW_MINOR $01; Ultra-CPU 3.0a = HWID $af12, HW_MAJOR $30, HW_MINOR $03;
+Ultra-CPU 3.1a = HWID $af12, HW_MAJOR $31, HW_MINOR $03.
 
 
 ### $e801 (59393) Memory Map Control
@@ -257,7 +261,10 @@ window at $9xxx.
 - Bit 1: set to 1 to force 80 column mode; 0= set 80 col mode from VICCY registers
 - Bit 2: 0= screen character memory in bank 0, 1= character memory only in video bank (see memory map)
 - Bit 3: 0= map char/colour RAM in $8xxx, 1= map only character memory
-- Bit 4: unused, must be 0
+- Bit 4: only on the Ultra-CPU 3.0A and 3.1A
+   - read: HDMI hot plug detect, 1= monitor connected (always 0 on other boards)
+   - write: 1= reset the [I2C switch](I2C.md#i2c-switch-ultra-cpu-30a), 0= no effect. The reset ends by itself after about 1.2 us.
+   - Note: when changing other bits with read-modify-write, clear bit 4 before writing the value back. Otherwise the I2C switch is reset when a monitor is connected.
 - Bit 6-5: video window size
    - 00 = 1k
    - 01 = 2k
@@ -314,6 +321,119 @@ To enable it, bit 3 in the Memory Map Control register must be set.
 - Bit 5: 0= RAM in $8xxx, 1= screen peek-through the mapped RAM
 - Bit 6: 0= RAM in $e8xx, 1= I/O peek-through the mapped RAM
 - Bit 7: 0= RAM mapping disabled, 1=enabled
+
+## Other bus masters on the CS/A bus (Ultra-CPU 3.1A)
+
+Timing diagrams, and how it works in detail: [docs/external-bus-master.adoc](docs/external-bus-master.adoc)
+
+A board on the CS/A bus can take over the bus by pulling /BE low. The Ultra-CPU then switches off all its
+bus drivers except the clocks: PHI2, 2PHI2 and 8PHI2 always come from the Ultra-CPU and keep running.
+The other bus master can access the fast RAM and the video RAM of the Ultra-CPU through a window, and the registers in the
+FPGA. Both are switched on in register bank $fd, see below.
+
+- The CPU goes on running from its own memory. An access to the bus (e.g. PIAs, VIA, disk) waits for as
+  long as /BE is low. The registers in the FPGA, including I2C, can still be used.
+- The bus is given away only while PHI2 is low. If /BE goes low while PHI2 is high, the running bus cycle is
+  completed first.
+- The bus is taken back immediately, 75-95 ns after /BE goes high, with /IOSEL and /MEMSEL inactive until
+  the next bus cycle of the CPU. Only the last access of the other bus master to the memory or to the registers is completed first.
+
+Rules for the other bus master:
+
+- pull /BE low in the first 250 ns of PHI2 low, or while PHI2 is high
+- do not drive any line before both PHI2 and /BE have been low for 100 ns
+- drive address, R/-W, /IOSEL and /MEMSEL before PHI2 goes high
+- at the end, stop driving after PHI2 has gone low, then release /BE, so that it is high at least 100 ns before
+  PHI2 goes high
+
+On the other boards, /BE only switches off the address and data drivers, and the CPU does not wait.
+
+### RDY of the CS/A bus (Ultra-CPU 3.1A)
+
+RDY of the CS/A bus goes to the FPGA only, and not to the CPU:
+
+- When the CPU accesses the bus, and RDY is low at the end of the bus cycle, PHI2 of the CPU stays high (clock
+  stretching), and the bus cycle is repeated with unchanged signals until RDY is high. RDY must be valid at least
+  100 ns before PHI2 of the bus goes low.
+- All other CPU cycles do not depend on RDY. In particular, RDY has no effect on the CPU while another bus master has
+  the bus.
+- The FPGA pulls RDY low for the video RAM accesses of another bus master, see below.
+
+RDY of the 65816 is a separate pin of the FPGA. It is only an input with a pull-up, as the CPU pulls it low
+during the WAI instruction.
+
+### Memory window (register bank $fd)
+
+Write $fd to $e800 to get these registers. They select which bus addresses go to the memory of the Ultra-CPU,
+and where in the memory. The memory map of the CPU does not matter for this. After a reset, the window is off.
+
+| Address | Name | Contents |
+|---|---|---|
+| $e801 | size | A12-A19: 1 = this address bit is compared with the start register |
+| $e802 | start | bus address A12-A19. Only the bits that are set in the size register matter |
+| $e803 | base | internal address A12-A19. Bits that are 0 in the size register come from the bus address |
+| $e804 | - | reserved for the internal address A16-A23, reads 0 |
+| $e805 | control | see below |
+
+Control register $e805:
+
+- Bit 0-1: memory for bus cycles with /MEMSEL low:
+  - 0: none
+  - 1: fast RAM
+  - 2: video RAM
+  - 3: bus address A19 = 0: fast RAM, A19 = 1: video RAM. A19 then does not also select the byte lane: with bit 7
+    of the size register = 0, this is the lower lane of both RAMs, i.e. bus addresses $00000-$fffff are the CPU banks
+    $00-$0f. With bit 7 = 1, bit 7 of the base register selects the lane
+- Bit 2: 1 = registers in the FPGA for bus cycles with /IOSEL low, see "Registers in the FPGA" below
+- Bit 3-7: unused, must be 0
+
+The internal address counts the lower byte lane first: $00000-$7ffff is the lower lane (for the fast RAM CPU banks
+$00-$07, for the video RAM $08-$0f), $80000-$fffff the upper lane (CPU banks $20-$27 and $28-$2f).
+
+Examples:
+
+- size $00: the full 1 MB of the bus. The start and base registers do not matter
+- size $f0, start $10, base $90: the 64k at $10000 on the bus are the 64k at $90000 of the memory, i.e. CPU bank $21
+  for the fast RAM
+
+Set size, start and base while $e805 is 0, and then $e805.
+
+Timing for the other bus master, in addition to the rules above:
+
+- read: the data is on the bus at least 120 ns before PHI2 goes low, and 20 ns longer
+- write: the data must be valid at least 50 ns before PHI2 goes low, and until it is low
+- RDY: only for the video RAM and the I2C registers, in reads and in writes. The video logic has priority, so the RAM may not be free in time.
+  RDY then goes low at least 200 ns before PHI2 goes low, and the bus master must repeat the cycle with the same
+  address, R/-W, /MEMSEL or /IOSEL, and data, until RDY is high. RDY only changes back to high after PHI2 has gone low. This is
+  what a 65C02 or 65816 does with RDY; an NMOS 6502 ignores RDY in writes, and would lose data. In most cases there is
+  no wait. With eight active sprites it can be up to three cycles
+
+The CPU is stopped during an access, from about 40 ns after PHI2 goes high until 100-250 ns after it goes low.
+While the other bus master waits for RDY, the CPU goes on.
+With an access in each bus cycle, it runs at a bit less than half of the full speed. For a bus cycle with /MEMSEL low outside
+of the window, the CPU is stopped for about 250 ns, and for other bus cycles it is not stopped.
+
+### Registers in the FPGA
+
+With bit 2 of $e805 set, the other bus master can read and write all registers in the FPGA, in bus cycles with /IOSEL low.
+The address window does not matter, and A12-A19 are ignored:
+
+| A0-A11 | CPU address | Registers |
+|---|---|---|
+| $800-$80f | $e800-$e80f | control registers, SPI, I2C: whatever the current register bank shows |
+| $830-$83f | $e830-$e83f | DAC |
+| $880-$88f, or $880-$8df when the registers are mapped into memory | $e880-... | video |
+
+- The FPGA does not answer at any other address. I/O boards on the bus can be used there as usual.
+- The register bank in $e800 is the same for the CPU and the other bus master. So is each register that selects another
+  one, like $e880, or the I2C pointer. The software has to make sure that only one of them uses these at a time.
+- A read has the same side effects as a read of the CPU, e.g. in the SPI data register or in the video collision
+  registers.
+- Writes to the control registers take effect at once, also for the running CPU (speed, memory map).
+- I2C registers: they need about 0.5 us after each access. If the CPU has just used them, RDY goes low for one
+  cycle. Accesses of the other bus master in consecutive cycles are possible.
+- The timing is the same as for the RAM, see above. The CPU is also stopped for a bus cycle with /IOSEL low at an address that is
+  not in the FPGA (about 250 ns).
 
 ## CRTC emulation
 
@@ -541,7 +661,10 @@ The code contains three modules:
 - Top.vhd: glue logic and timing
 - Spi.vhd: SPI module
 - DAC.vhd: DAC module
+- cbmio/petio/pca9665_master.vhd: I2C module, from the cbmio repository (get it with "make clone"; only used for the Ultra-CPU 3.0A and 3.1A)
+- tca9548a.vhd: I2C switch, only used for the Ultra-CPU 3.0A and 3.1A
 - ShellUltra.vhd: outermost module for the Ultra-CPU and Ulti-PET
+- ShellUCPU30a.vhd, ShellUCPU31a.vhd: outermost modules for the Ultra-CPU 3.0A and 3.1A
 - ShellUPet.vhd: outermost module for the Micro-PET
 
 - pinoutSpartan14a.ucf: Pinout definition for Ultra-CPU and Ulti-PET

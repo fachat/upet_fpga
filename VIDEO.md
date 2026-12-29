@@ -274,7 +274,7 @@ This basically emulates a simple b/w screen, just with colours adjustable via R2
 
 2. attribute colour text mode (VDC)
 
-This is the VDC's attribute colour mode. To achieve this, extended mode bit r32.0 must be 0, and attribute enable bit r32.2 must be 1.
+This is the VDC's attribute colour mode. To achieve this, extended mode bit r32.2 must be 0, and attribute enable bit r32.0 must be 1.
 
 Together with the character value an attribute value is being read from video memory.
 This attribute byte contains the following bits:
@@ -322,13 +322,13 @@ With enabled multicolour bit, the character bits are fetched (alternate characte
 When streaming, two bits are lumped together and evaluated to give these colours:
 
 - 00: background colour register r26
-- 01: background colour 1 register r34
-- 10: background colour 2 register r34
+- 01: background colour 1 register r33 (bits 3-0)
+- 10: background colour 2 register r33 (bits 7-4)
 - 11: foreground colour from attribute byte
 
 ### High Resolution Modes
 
-For all the hires modes, the hires bit in r25.7 must be set.
+For all the hires modes, the hires bit in r32.1 must be set.
 
 1. single colour hires mode
 
@@ -364,8 +364,8 @@ The attribute byte contains the following information:
 From the bit map data, every two bits of the pixel data are lumped together and used to determine the colour:
 
 - 00: background colour from attribute byte
-- 01: background colour 1 register r34
-- 10: background colour 2 register r34
+- 01: background colour 1 register r33 (bits 3-0)
+- 10: background colour 2 register r33 (bits 7-4)
 - 11: foreground colour from attribute byte
  
 To use this mode, extended mode bit r32.2 is set, and attribute enable bit r32.0 must be set as well.
@@ -557,6 +557,16 @@ both coordinates X and Y overflow bits from register 0 or 1 respectively to regi
 The control bits have been combined into register 3. A sprite can be enabled, expanded in X and/or Y direction as in the VIC-II.
 Also the multicolour mode can be set.
 
+In multicolour mode, two bits of the sprite data select the colour of a pixel, which is then twice as wide. The order is the same as in the VIC-II:
+
+- 00: transparent
+- 01: sprite multicolour 0 (r46)
+- 10: individual sprite colour (r64-r71 when r63=6; r72-r79 for sprites 8-15)
+- 11: sprite multicolour 1 (r47)
+
+Note that this is different from the multicolour text mode of the VIC-II, where 11 is the individual colour.
+FPGA builds from before the end of December 2026 have a different order: 01 is r47, 10 is r46, and 11 is the individual sprite colour.
+
 The sprite data priority determines, as in the VIC-II, if the sprite displays above the raster data (character or hires data).
 The sprite border flag determines, if the sprite is being shown on top of the border - so, no need to "open borders" to get sprites in the border :-)
 
@@ -568,7 +578,9 @@ The mode at the time a coordinate register is written determines how it is count
 
 The size of a sprite pixel does not depend on the 80 column or double resolution modes: it is two VGA pixels wide (one with the "fine resolution" bit set) and always two rasterlines high, each doubled by the X- and Y-expand bits.
 
-In VGA pixels, with the first visible pixel being 0, a sprite is displayed from X - 39 on (X - 40 with the "fine resolution" bit), and the display window from r38 * 8 - 33 on. Bit 0 of X only has an effect with the "fine resolution" bit set. Vertically, a sprite is displayed from rasterline Y + 2 on, and the display window from rasterline r39 + 1 on (see r30/r31). Bit 0 of Y is ignored, bit 0 of r39 is used instead.
+In VGA pixels, with the first visible pixel being 0, a sprite is displayed from X - 39 on (X - 40 with the "fine resolution" bit), and the display window from r38 * 8 - 33 on. Bit 0 of X only has an effect with the "fine resolution" bit set. Vertically, a sprite is displayed from rasterline Y + 2 on, and the display window from rasterline r39 + 1 on (see r30/r31). Bit 0 of Y is ignored, the inverted bit 0 of r39 is used instead. So the sprite pixels, which are two rasterlines high, always line up with those of the display.
+
+FPGA builds from before the end of December 2026 use bit 0 of r39 without inverting it, so there the sprites are always one rasterline too high or too low.
 
 #### Sprite Mapping
 
@@ -583,7 +595,13 @@ The uppermost two address bits 14 and 15 for the sprite data are also taken from
 
 ## Colour Palette
 
-The colour palette is the same as the C128 VDC's.
+The palette registers r64-r95 (with r63=0) contain a colour as `RRRGGGBB`, i.e. three bits for red (bits 7-5) and green (bits 4-2), and two for blue (bits 1-0).
+
+Current hardware only has six bits for the video output, both for VGA and HDMI. There, only the bits `RRxGGxBB` are used, which gives four levels per colour, and 64 different colours. Bits 5 and 2 are stored, and can be read back, but have no effect. For future hardware, set them as if all eight bits are used.
+
+Note that in FPGA builds from before the end of December 2026, reading a palette register at full CPU speed returns the value of the previous palette read. A program that needs to run on these can simply read each register twice.
+
+The default colour palette is the same as the C128 VDC's.
 
 - 0: black
 - 1: dark grey

@@ -345,7 +345,7 @@ begin
     spi_nsel3 <= '0' when spi_sela = '1' and spi_selb = '1' and spi_selc = '0' else '1';
     spi_nsel4 <= '0' when spi_sela = '0' and spi_selb = '0' and spi_selc = '1' else '1';
     spi_nsel5 <= '0' when spi_sela = '1' and spi_selb = '0' and spi_selc = '1' else '1';
-    spi_fpga_boot <= '0' when spi_sela = '1' and spi_selb = '1' and spi_selc = '0' else '1';
+    spi_fpga_boot <= '0' when spi_sela = '0' and spi_selb = '1' and spi_selc = '1' else '1';
 	
 	-- clock the reset signal
 	res_p: process(q50m, nres)

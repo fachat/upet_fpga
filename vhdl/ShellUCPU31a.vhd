@@ -284,6 +284,7 @@ architecture Behavioral of ShellUltraHdmi is
 	   fa_in : in std_logic_vector(19 downto 12);
 	   brwb_in : in std_logic;
 	   nbmemsel_in : in std_logic;
+	   nbiosel_in : in std_logic;
 	   rdyout : out std_logic
 				
 	 );
@@ -369,7 +370,7 @@ begin
 	-- /IOSEL, /MEMSEL and SYNC then come from the bus. See bus_own_p in Top.vhd
 	-- for the sequence, and README.md for the rules for the bus master.
 	--
-	-- For a memory access of the other bus master, the CPU is switched off its
+	-- For an access of the other bus master to the memory or to registers in the FPGA, the CPU is switched off its
 	-- bus, and the bus address comes in on A(11:0) and FA(19:12); see ext_p.
 	--
 	-- - RDY of the bus is in (rdy) and out (rdyout, 0 = pull low). It does not go to
@@ -395,7 +396,7 @@ begin
     spi_nsel3 <= '0' when spi_sela = '1' and spi_selb = '1' and spi_selc = '0' else '1';
     spi_nsel4 <= '0' when spi_sela = '0' and spi_selb = '0' and spi_selc = '1' else '1';
     spi_nsel5 <= '0' when spi_sela = '1' and spi_selb = '0' and spi_selc = '1' else '1';
-    spi_fpga_boot <= '0' when spi_sela = '1' and spi_selb = '1' and spi_selc = '0' else '1';
+    spi_fpga_boot <= '0' when spi_sela = '0' and spi_selb = '1' and spi_selc = '1' else '1';
 	
 	-- clock the reset signal
 	res_p: process(q50m, nres)
@@ -518,6 +519,7 @@ begin
 	FA,
 	crwb,
 	nmemsel,
+	niosel,
 	rdyout
 	);
 

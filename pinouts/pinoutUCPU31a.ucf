@@ -267,6 +267,9 @@ TIMESPEC "TS_memclk" = PERIOD "memclk_grp" 74.07 ns HIGH 50%;
 # If ngdbuild reports that net "phi2_OBUF" cannot be found, comment these
 # two lines out and tell me the error text.
 NET "phi2_OBUF" TNM_NET = "phi2_grp";
+# phi2 of the registers in the FPGA (Top.vhd, ext_phi2_g): the same gate, with one more
+# low phase for a register access of another bus master
+NET "top_c/*phi2_ext*" TNM_NET = "phi2_grp";
 TIMESPEC "TS_phi2" = PERIOD "phi2_grp" 74.07 ns HIGH 50%;
 
 # DAC: spi_done/dma_last are re-sampled on rising phi2 (DAC.vhd, sync_p).
@@ -398,11 +401,12 @@ TIMEGRP "vd_tnm"   OFFSET = OUT 17 ns AFTER "q50m" FALLING;
 # The control outputs change in steps of one qclk (18.52 ns), all from falling
 # qclk. The bus address is taken 3 qclk = 55.55 ns after /BE_OUT goes low:
 #   55.55 = 20 (/BE_OUT, below) + 20 (enable time of IC17, IC20, IC21) + 15
-# A<11:0> is in cpu_in_all above (14.5 ns). CR/-W and /MEMSEL are stable for
+# A<11:0> is in cpu_in_all above (14.5 ns). CR/-W, /MEMSEL and /IOSEL are stable for
 # longer. There is no VALID: the tool then only checks the setup time. The inputs
 # are stable long after the edge.
 NET "crwb"	TNM = "bus_ctl_in";
 NET "NMEMSEL"	TNM = "bus_ctl_in";
+NET "NIOSEL"	TNM = "bus_ctl_in";
 TIMEGRP "bus_in" = "fa_pads" "bus_ctl_in";
 TIMEGRP "bus_in" OFFSET = IN 15 ns BEFORE "q50m" FALLING;
 
@@ -412,6 +416,13 @@ NET "nbe_sel"	TNM = "bus_ctl_out";
 NET "ba_dir"	TNM = "bus_ctl_out";
 NET "db_dir"	TNM = "bus_ctl_out";
 TIMEGRP "bus_ctl_out" OFFSET = OUT 20 ns AFTER "q50m" FALLING;
+
+# Register access of another bus master: ext_io selects the register 4 qclk = 74 ns
+# before phi2_ext falls (Top.vhd, ext_p and do_ext_p), and ext_act does not change
+# for longer than that.
+INST "top_c/ext_io"	TNM = "ext_sel";
+INST "top_c/ext_act"	TNM = "ext_sel";
+TIMESPEC "TS_ext_sel" = FROM "ext_sel" TO "phi2_grp" 55 ns DATAPATHONLY;
 
 #----------------------------------------------------------------------------
 # Pad-to-pad paths through the FPGA (CPU <-> video RAM)

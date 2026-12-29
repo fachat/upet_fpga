@@ -80,6 +80,13 @@ CPUs are faster than the datasheet maximum.
   again, try other values.
 - Ultra-CPU 3.1a: constraints for the CS/A bus transceivers and the bus address,
   which is now taken 56 ns after the transceivers are on (was 37 ns).
+- Video RAM read data (VD -> D, TS_vread): the build of the 3.1a of 28 December
+  missed the 17 ns by 0.2 ns. In `Top.vhd`, this data now goes through one gate
+  only (`d_vram`, `d_reg`) instead of several levels. The build of 29 December
+  has 16.60 ns, and meets all constraints.
+- Ultra-CPU 3.1a: the registers in the FPGA have their own copy of phi2
+  (`phi2_ext`, in the same group as phi2), and TS_ext_sel for the register
+  accesses of another bus master.
 - IPL: the RAM address changed on the same edge that released `/RAMWE`
   (~0.5 ns margin); now `ipl_va` changes on F1. An extra IPL slot after the
   end of the load overwrote the last boot byte (`$0FFFF`) with `$00`; now

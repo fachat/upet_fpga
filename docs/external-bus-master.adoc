@@ -17,9 +17,9 @@ The registers are described in the link:../README.md[README.md] of the FPGA, in 
 * The bus always runs on the clocks of the Ultra-CPU. PHI2 (1 MHz), 2PHI2 and 8PHI2 never stop.
 * A card gets the bus by pulling /BE low. The Ultra-CPU then switches off all its bus drivers except the clocks.
 * The CPU of the Ultra-CPU goes on running from its own memory, at its own speed.
-* The other bus master can access the fast RAM and the video RAM, through an address window. For each access, the FPGA
+* The other bus master can access the fast RAM and the video RAM, through an address window, and the registers in the FPGA. For each access, the FPGA
 stops the CPU for a short time, as both use the same address and data lines on the board.
-* When the video RAM is not free in time, the FPGA pulls RDY of the bus low, and the other bus master repeats the cycle.
+* When the video RAM or the I2C registers are not free in time, the FPGA pulls RDY of the bus low, and the other bus master repeats the cycle.
 * The CPU itself never sees RDY of the bus. When it has to wait, the FPGA keeps PHI2 of the CPU high (clock stretching).
 
 In this text, "PHI2" is the clock of the bus, and "CPU clock" is PHI2 of the 65816 on the board.
@@ -136,17 +136,16 @@ before PHI2 goes high.
 == When does the FPGA look at the bus?
 
 The bus address reaches the FPGA over the same lines that the CPU uses (A0-A11, and FA12-FA19). So the FPGA cannot see the
-address while the CPU is running. /MEMSEL and R/-W are different: they have their own pins.
+address while the CPU is running. /MEMSEL, /IOSEL and R/-W are different: they have their own pins.
 
 In each bus cycle, about 37 ns after PHI2 has gone high, the FPGA checks:
 
 * another card has the bus,
-* /MEMSEL is low,
-* a RAM is selected in $e805 (bits 0 and 1 are not both 0),
+* /MEMSEL is low, and a RAM is selected in $e805 (bits 0 and 1 are not both 0), or /IOSEL is low, and bit 2 of $e805 is set,
 * the FPGA does not hold RDY low.
 
-Only if all four are true, it stops the CPU and takes the bus address. Then it compares the address with the
-window. In all other bus cycles, the CPU is not stopped at all.
+Only if all three are true, it stops the CPU and takes the bus address. Then it compares the address with the
+window, or for /IOSEL with the addresses of the registers in the FPGA. In all other bus cycles, the CPU is not stopped at all.
 
 .Address outside of the window
 image::outside-window.svg[]
@@ -237,6 +236,52 @@ So each read gets the data of the last write, no matter who has written it.
 When /BE goes high while RDY is low, the FPGA releases RDY and forgets the read. A write that has already been taken is
 still done.
 
+== Registers in the FPGA
+
+With bit 2 of $e805 set, a bus cycle with /IOSEL low can read and write all registers in the FPGA: control registers, SPI
+and I2C ($800-$80f), DAC ($830-$83f) and video (from $880). The addresses are A0-A11; A12-A19 and the window do not matter.
+The other bus master sees the same registers as the CPU, including the current register bank. The FPGA does not answer at
+other addresses, so they are free for I/O cards.
+
+The registers in the FPGA run on phi2 of the CPU. As the CPU is stopped with phi2 high, they have their own copy of this clock.
+It gets one low phase for the access, that the CPU does not see. So each access is done exactly once, with the same
+side effects as an access of the CPU.
+
+.Register read
+image::register-read.svg[]
+
+The start is the same as for the RAM (1-3).
+
+[start=4]
+. The register has been read, and its clock goes low. If the register changes when it is read, it does so now.
+. The data was taken before, and is on the bus, at least 120 ns before PHI2 goes low.
+. The data stays on the bus for 37 ns after PHI2 has gone low.
+. The CPU gets its lines back.
+
+.Register write
+image::register-write.svg[]
+
+[start=4]
+. The data transceiver is switched on.
+. The FPGA takes the data when PHI2 goes low.
+. The clock of the registers goes low, and the register takes the data.
+. The CPU gets its lines back.
+
+If the address is not in the FPGA, the cycle ends as for an address outside of the window.
+
+=== I2C registers
+
+The I2C controller has its own clock, and needs about 0.5 us after each access. If the CPU has used it less than
+520 ns before, the FPGA pulls RDY low, and the other bus master repeats the cycle. The CPU cannot use the I2C registers
+until then, so there is only one cycle to wait. Accesses of the other bus master in consecutive cycles do not have to wait.
+
+=== Shared registers
+
+The register bank ($e800), the number of the video register ($e880) and the pointers of the I2C controller exist only once.
+If the CPU and the other bus master use them at the same time, they disturb each other. This has to be
+solved in software. Also, a write to the speed or memory map registers takes effect at once, while the CPU is running a
+program.
+
 == RDY in bus cycles of the CPU
 
 A card can also pull RDY low when the CPU accesses the bus.
@@ -272,18 +317,18 @@ RDY has no effect on CPU cycles that do not use the bus.
 |one bus cycle more for each cycle with RDY low
 
 |CPU accesses the bus, and another card has the bus
-|only for memory accesses of the card
+|only for accesses of the card to the memory or to the registers in the FPGA
 |until the bus is back, then as above
 
-|/MEMSEL low, address outside of the window
+|/MEMSEL low, address outside of the window; or /IOSEL low, address not in the FPGA
 |yes
 |about 220 ns
 
-|Access to the fast RAM or video RAM
+|Access to the fast RAM, video RAM or registers
 |yes
 |from 50-90 ns after PHI2 goes high to 100-250 ns after it goes low
 
-|Video RAM access that has to wait
+|Video RAM or I2C access that has to wait
 |yes
 |about 300 ns in the first cycle, then as above in the last cycle
 
@@ -303,7 +348,7 @@ All times are relative to PHI2 of the bus.
 
 [cols="4,2"]
 |===
-|Memory access as bus master |Time
+|Access as bus master |Time
 
 |Address, R/-W, /IOSEL, /MEMSEL valid
 |before PHI2 goes high, until it is low
@@ -333,12 +378,11 @@ All times are relative to PHI2 of the bus.
 |===
 
 A bus master must look at RDY at the end of each cycle, in reads *and* in writes. While RDY is low, it must repeat the
-cycle with the same address, R/-W, /MEMSEL and data. A 65C02 or 65816 does this. An NMOS 6502 ignores RDY in write cycles, and
-would lose data in the video RAM.
+cycle with the same address, R/-W, /MEMSEL, /IOSEL and data. A 65C02 or 65816 does this. An NMOS 6502 ignores RDY in write cycles, and
+would lose data in the video RAM and the I2C registers.
 
 == Not implemented yet
 
-* Access to the I/O devices in the FPGA with /IOSEL (bit 2 of $e805).
 * Internal address bits A16-A23 ($e804).
 * Options in the boot menu to set the window.
 

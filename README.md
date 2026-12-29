@@ -328,15 +328,15 @@ Timing diagrams, and how it works in detail: [docs/external-bus-master.adoc](doc
 
 A board on the CS/A bus can take over the bus by pulling /BE low. The Ultra-CPU then switches off all its
 bus drivers except the clocks: PHI2, 2PHI2 and 8PHI2 always come from the Ultra-CPU and keep running.
-The other bus master can access the fast RAM and the video RAM of the Ultra-CPU through a window that is set in register bank
-$fd, see below.
+The other bus master can access the fast RAM and the video RAM of the Ultra-CPU through a window, and the registers in the
+FPGA. Both are switched on in register bank $fd, see below.
 
 - The CPU goes on running from its own memory. An access to the bus (e.g. PIAs, VIA, disk) waits for as
   long as /BE is low. The registers in the FPGA, including I2C, can still be used.
 - The bus is given away only while PHI2 is low. If /BE goes low while PHI2 is high, the running bus cycle is
   completed first.
 - The bus is taken back immediately, 75-95 ns after /BE goes high, with /IOSEL and /MEMSEL inactive until
-  the next bus cycle of the CPU. Only the last memory access of the other bus master is completed first.
+  the next bus cycle of the CPU. Only the last access of the other bus master to the memory or to the registers is completed first.
 
 Rules for the other bus master:
 
@@ -384,7 +384,7 @@ Control register $e805:
   - 3: bus address A19 = 0: fast RAM, A19 = 1: video RAM. A19 then does not also select the byte lane: with bit 7
     of the size register = 0, this is the lower lane of both RAMs, i.e. bus addresses $00000-$fffff are the CPU banks
     $00-$0f. With bit 7 = 1, bit 7 of the base register selects the lane
-- Bit 2: 1 = I/O devices in the FPGA for bus cycles with /IOSEL low - not implemented yet
+- Bit 2: 1 = registers in the FPGA for bus cycles with /IOSEL low, see "Registers in the FPGA" below
 - Bit 3-7: unused, must be 0
 
 The internal address counts the lower byte lane first: $00000-$7ffff is the lower lane (for the fast RAM CPU banks
@@ -402,9 +402,9 @@ Timing for the other bus master, in addition to the rules above:
 
 - read: the data is on the bus at least 120 ns before PHI2 goes low, and 20 ns longer
 - write: the data must be valid at least 50 ns before PHI2 goes low, and until it is low
-- RDY: only for the video RAM, in reads and in writes. The video logic has priority, so the RAM may not be free in time.
+- RDY: only for the video RAM and the I2C registers, in reads and in writes. The video logic has priority, so the RAM may not be free in time.
   RDY then goes low at least 200 ns before PHI2 goes low, and the bus master must repeat the cycle with the same
-  address, R/-W, /MEMSEL and data, until RDY is high. RDY only changes back to high after PHI2 has gone low. This is
+  address, R/-W, /MEMSEL or /IOSEL, and data, until RDY is high. RDY only changes back to high after PHI2 has gone low. This is
   what a 65C02 or 65816 does with RDY; an NMOS 6502 ignores RDY in writes, and would lose data. In most cases there is
   no wait. With eight active sprites it can be up to three cycles
 
@@ -412,6 +412,28 @@ The CPU is stopped during an access, from about 40 ns after PHI2 goes high until
 While the other bus master waits for RDY, the CPU goes on.
 With an access in each bus cycle, it runs at a bit less than half of the full speed. For a bus cycle with /MEMSEL low outside
 of the window, the CPU is stopped for about 250 ns, and for other bus cycles it is not stopped.
+
+### Registers in the FPGA
+
+With bit 2 of $e805 set, the other bus master can read and write all registers in the FPGA, in bus cycles with /IOSEL low.
+The address window does not matter, and A12-A19 are ignored:
+
+| A0-A11 | CPU address | Registers |
+|---|---|---|
+| $800-$80f | $e800-$e80f | control registers, SPI, I2C: whatever the current register bank shows |
+| $830-$83f | $e830-$e83f | DAC |
+| $880-$88f, or $880-$8df when the registers are mapped into memory | $e880-... | video |
+
+- The FPGA does not answer at any other address. I/O boards on the bus can be used there as usual.
+- The register bank in $e800 is the same for the CPU and the other bus master. So is each register that selects another
+  one, like $e880, or the I2C pointer. The software has to make sure that only one of them uses these at a time.
+- A read has the same side effects as a read of the CPU, e.g. in the SPI data register or in the video collision
+  registers.
+- Writes to the control registers take effect at once, also for the running CPU (speed, memory map).
+- I2C registers: they need about 0.5 us after each access. If the CPU has just used them, RDY goes low for one
+  cycle. Accesses of the other bus master in consecutive cycles are possible.
+- The timing is the same as for the RAM, see above. The CPU is also stopped for a bus cycle with /IOSEL low at an address that is
+  not in the FPGA (about 250 ns).
 
 ## CRTC emulation
 

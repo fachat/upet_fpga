@@ -163,6 +163,7 @@ entity Top is
 	-- control signals from the bus, when bus_drv = 0
 	   brwb_in : in std_logic := '1';
 	   nbmemsel_in : in std_logic := '1';
+	   nbiosel_in : in std_logic := '1';
 	   rdyout : out std_logic	-- 0 = pull RDY of the CS/A bus low
 				
 	-- debug
@@ -227,6 +228,7 @@ architecture Behavioral of Top is
 	
 	signal phi2_int: std_logic;
 	signal phi2_out: std_logic;
+	signal phi2_reg: std_logic;	-- phi2 of the registers in the FPGA, see ext_phi2_g
 	signal is_cpu: std_logic;
 	signal is_bogus: std_logic;	-- do_cpu is for an internal cycle that is released early
 	signal cpu_slot: std_logic;	-- this RAM slot is for the CPU
@@ -242,6 +244,14 @@ architecture Behavioral of Top is
 	signal nvramsel_int: std_logic;
 	signal nframsel_int: std_logic;
 	signal m_iosel: std_logic;
+	signal reg_iosel: std_logic;
+	-- data out to the CPU data bus
+	signal d_vram: std_logic;
+	signal d_reg: std_logic_vector(7 downto 0);
+	signal d_out: std_logic_vector(7 downto 0);
+	signal d_oe: std_logic;
+	attribute keep: string;
+	attribute keep of d_reg: signal is "true";	-- not merged into the video RAM path
 	signal m_iowin: std_logic;
 	signal m_memsel: std_logic;
 
@@ -375,6 +385,14 @@ architecture Behavioral of Top is
 	signal ext_match: std_logic;
 	signal ext_data: std_logic_vector(7 downto 0);
 	signal nbmemsel_s: std_logic;
+	signal nbiosel_s: std_logic;
+	signal ext_isio: std_logic;	-- bus cycle with /IOSEL, not /MEMSEL
+	signal ext_iomatch: std_logic;	-- address of a register in the FPGA
+	signal ext_i2c: std_logic;	-- address of an I2C register
+	signal ext_io: std_logic;	-- register selected by the other bus master
+	signal do_ext: std_logic;	-- like do_cpu, only for phi2_reg
+	signal ext_i2c_w: std_logic;	-- waits for the I2C registers, CPU must not use them
+	attribute keep of ext_io: signal is "true";	-- used in the UCF
 	signal ext_vram: std_logic;	-- access to video RAM, not fast RAM
 	signal ext_lane: std_logic;	-- upper byte lane
 	signal ext_vaddr: std_logic_vector(19 downto 0);	-- lane and RAM address
@@ -900,6 +918,21 @@ begin
 	phi2_int <= (memclk or not(do_cpu)) and not(ipl) when is_bus_a = '0'
 					else not(csetup);
 	
+	-- Another bus master can access the registers in the FPGA while the CPU is
+	-- stopped with phi2 high (ext_p). phi2_reg then has one more low phase that the CPU
+	-- and the mapper (bank latch) do not get. Without HAS_EXT_BUS, both are the same.
+	ext_phi2_g: if HAS_EXT_BUS = '1' generate
+		signal phi2_ext: std_logic;
+		attribute keep of phi2_ext: signal is "true";	-- used in the UCF
+	begin
+		phi2_ext <= (memclk or not(do_cpu or do_ext)) and not(ipl) when is_bus_a = '0'
+					else not(csetup);
+		phi2_reg <= phi2_ext;
+	end generate;
+	no_ext_phi2_g: if HAS_EXT_BUS /= '1' generate
+		phi2_reg <= phi2_int;
+	end generate;
+
 	phi2_out <= phi2_int; -- or wait_bus or wait_setup;
 	
 	phi2 <= phi2_out;
@@ -963,17 +996,20 @@ begin
 		
 	cfgld_in <= '1' when is8296 = '1' and m_ffsel_out ='1' and ca_in(7 downto 0) = x"F0" else '0';
 
+	-- the registers in the FPGA are selected by the CPU, or by another bus master (ext_p)
+	reg_iosel <= ext_io when ext_act = '1' else m_iosel;
+
 	-- internal selects
 	-- $e800-$e80b. Note that $e80c-$e80f is now the I2C controller, either
 	-- built-in (i2c_sel, with HAS_I2C) or on the CS/A bus
-	sel0 		<= '1' when m_iosel = '1' and ca_in(7 downto 4) = x"0"
+	sel0 		<= '1' when reg_iosel = '1' and ca_in(7 downto 4) = x"0"
 					and ((ca_in(3) = '0' or ca_in(2) = '0') or reg_bank_sel /= x"ff")
 				else '0';
-	i2c_sel		<= '1' when HAS_I2C = '1' and m_iosel = '1'
+	i2c_sel		<= '1' when HAS_I2C = '1' and reg_iosel = '1'
 					and ca_in(7 downto 2) = "000011" and reg_bank_sel = x"ff"
 				else '0';
-	dac_sel 	<= '1' when m_iosel = '1' and ca_in(7 downto 4) = x"3" else '0';
-	vid_sel	<= '1' when m_iosel = '1' and 
+	dac_sel 	<= '1' when reg_iosel = '1' and ca_in(7 downto 4) = x"3" else '0';
+	vid_sel	<= '1' when reg_iosel = '1' and 
 							((vis_regmap = '0' and ca_in(7 downto 4) = x"8")
 							or (vis_regmap = '1' and ca_in(7) = '1' and not(ca_in(6 downto 5) = "11")))
 						else '0';
@@ -1047,7 +1083,7 @@ begin
 			i2c_seen <= '0';
 		elsif (falling_edge(q50m) and cp10 = '1') then
 			-- at least 15 slots (1.1 us) after the previous access
-			if (i2c_sel = '1' and do_cpu = '1') then
+			if (i2c_sel = '1' and (do_cpu = '1' or do_ext = '1')) then
 				i2c_gap <= "1111";
 			elsif (i2c_gap /= "0000") then
 				i2c_gap <= i2c_gap - 1;
@@ -1056,7 +1092,7 @@ begin
 			i2c_seen <= i2c_fast and not(do_cpu) and not(ext_req);
 		end if;
 	end process;
-	i2c_wait <= '1' when i2c_fast = '1' and (i2c_gap /= "0000" or i2c_seen = '0') else '0';
+	i2c_wait <= '1' when i2c_fast = '1' and (i2c_gap /= "0000" or i2c_seen = '0' or ext_i2c_w = '1') else '0';
 	
 	-------------
 	-- CS/A bus
@@ -1171,15 +1207,28 @@ begin
 	--   So another bus master must respect RDY in reads and in writes (65C02, 65816).
 	-- The current memory map of the CPU does not matter.
 	--
+	-- When /IOSEL is low, and enabled in $e805 (bit 2), the registers in the FPGA are
+	-- accessed in the same way: at $8xx, as the CPU sees them at $e8xx, i.e. with the
+	-- current register bank ($e800). The address window is not used.
+	-- - other addresses: the CPU goes on after three RAM slots
+	-- - read: the FPGA drives D with the register, the data is taken as if it came from
+	--   the fast RAM, and phi2_reg goes low at the end of the slot. So a register that
+	--   changes when it is read (SPI data, collisions, ...) does so once
+	-- - write: phi2_reg goes low at the end of the slot that would write the RAM
+	-- - The I2C registers need some time after the last access. If the CPU has just used
+	--   them, RDY goes low, as for the video RAM. The CPU cannot use them until the other
+	--   bus master has had its turn (ext_i2c_w).
+	--
 	-- Steps in qclk, "slot" is the start of a RAM slot (cp10):
-	--   ccnt = 29        /MEMSEL seen low
+	--   ccnt = 29        /MEMSEL or /IOSEL seen low
 	--   slot = 32 or 34  last phi2 falling edge of the CPU at the latest
 	--   slot + 1         CPU off
 	--   slot + 3         address transceivers on
 	--   slot + 6         address taken, transceivers off (56 ns after on)
 	--   slot + 7         A, FA and RWB from the FPGA, or CPU back
 	--   slot + 8..12     read: RAM slot
-	--   slot + 7, 8      video RAM not ready: RDY low (ccnt = 39..42)
+	--   slot + 12        register read: phi2_reg goes low
+	--   slot + 7, 8      video RAM or I2C not ready: RDY low (ccnt = 39..42)
 	--   slot + 13        read: data on the bus (ccnt = 45 or 47 of 54)
 	-- After the end of the bus cycle the CPU is back at ccnt = 3..11.
 	-- Timing diagrams are in docs/external-bus-master.adoc.
@@ -1191,6 +1240,33 @@ begin
 	-- in split mode, bus address A19 selects the RAM, and not also the byte lane
 	ext_lane <= ext_size(7) and ext_base(7) when ext_ctl(1 downto 0) = "11" else ext_ma(19);
 	ext_vaddr <= ext_lane & ext_ma(18 downto 12) & ext_addr(11 downto 0);
+
+	-- the same registers as in sel0, i2c_sel, dac_sel and vid_sel
+	ext_i2c <= '1' when HAS_I2C = '1' and ext_addr(7 downto 2) = "000011" and reg_bank_sel = x"ff"
+			else '0';
+	ext_iomatch <= '1' when ext_addr(11 downto 8) = x"8" and
+				((ext_addr(7 downto 4) = x"0" and (HAS_I2C = '1' or ext_addr(3 downto 2) /= "11"
+						or reg_bank_sel /= x"ff"))
+				or ext_addr(7 downto 4) = x"3"
+				or (vis_regmap = '0' and ext_addr(7 downto 4) = x"8")
+				or (vis_regmap = '1' and ext_addr(7) = '1' and ext_addr(6 downto 5) /= "11"))
+			else '0';
+
+	do_ext_p: process(reset, q50m)
+	begin
+		if (reset = '1' or HAS_EXT_BUS = '0') then
+			do_ext <= '0';
+		elsif (falling_edge(q50m)) then
+			-- set in the last quarter of the slot, as do_cpu
+			if (cp11 = '1') then
+				if (ext_io = '1' and (ext_state = EXT_RD_DATA or ext_state = EXT_WR_END)) then
+					do_ext <= '1';
+				else
+					do_ext <= '0';
+				end if;
+			end if;
+		end if;
+	end process;
 
 	-- video RAM slots: the write goes first, so reads get the new data. CPU accesses
 	-- have a lower priority (v_out_p), so they also get the new data
@@ -1211,7 +1287,7 @@ begin
 				end if;
 			end if;
 			-- the previous write is done here, see EXT_CHECK
-			if (ext_state = EXT_WR_DATA and ccnt = 0 and ext_vram = '1') then
+			if (ext_state = EXT_WR_DATA and ccnt = 0 and ext_vram = '1' and ext_isio = '0') then
 				vwr_req <= '1';
 				vwr_addr <= ext_vaddr;
 				vwr_data <= cd_in;
@@ -1239,6 +1315,7 @@ begin
 	begin
 		if (falling_edge(q50m)) then
 			nbmemsel_s <= nbmemsel_in;
+			nbiosel_s <= nbiosel_in;
 		end if;
 
 		if (reset = '1' or HAS_EXT_BUS = '0') then
@@ -1255,6 +1332,9 @@ begin
 			ext_addr <= (others => '0');
 			ext_data <= (others => '0');
 			ext_wait <= '0';
+			ext_isio <= '0';
+			ext_io <= '0';
+			ext_i2c_w <= '0';
 			ext_have <= '0';
 			vrd_req <= '0';
 			vrd_slot <= '0';
@@ -1282,14 +1362,20 @@ begin
 				ext_wait <= '0';
 				vrd_req <= '0';
 				ext_have <= '0';
+				ext_i2c_w <= '0';
 			end if;
 
 			case (ext_state) is
 			when EXT_IDLE =>
-				if (own_state = OWN_EXT and be_in_s(1) = '1' and ccnt = 29 and ext_wait = '0'
-						and nbmemsel_s = '0' and ext_ctl(1 downto 0) /= "00") then
-					ext_req <= '1';
-					ext_state <= EXT_STOP;
+				if (own_state = OWN_EXT and be_in_s(1) = '1' and ccnt = 29 and ext_wait = '0') then
+					ext_isio <= nbmemsel_s;
+					if ((nbmemsel_s = '0' and ext_ctl(1 downto 0) /= "00")
+							or (nbmemsel_s = '1' and nbiosel_s = '0' and ext_ctl(2) = '1')) then
+						ext_req <= '1';
+						ext_state <= EXT_STOP;
+					else
+						ext_i2c_w <= '0';
+					end if;
 				end if;
 			when EXT_STOP =>
 				-- do_cpu goes low here, so phi2 is and stays high
@@ -1316,14 +1402,27 @@ begin
 			when EXT_CHECK =>
 				-- always at cp11
 				ext_have <= '0';
-				if (ext_match = '0') then
+				ext_i2c_w <= '0';
+				if ((ext_isio = '0' and ext_match = '0') or (ext_isio = '1' and ext_iomatch = '0')) then
 					-- the CPU can get the next RAM slot
 					ext_act <= '0';
 					ext_req <= '0';
 					ext_state <= EXT_IDLE;
 				else
 					ext_aout <= '1';
-					if (ext_rwb = '1' and ext_vram = '1') then
+					if (ext_isio = '1') then
+						if (ext_i2c = '1' and i2c_gap > 8) then
+							-- less than 7 slots (520 ns) after the last access: repeat
+							ext_wait <= '1';
+							ext_i2c_w <= '1';
+							ext_state <= EXT_FREE;
+						elsif (ext_rwb = '1') then
+							ext_state <= EXT_RD_SLOT;
+						else
+							ext_dbuf <= '1';
+							ext_state <= EXT_WR_DATA;
+						end if;
+					elsif (ext_rwb = '1' and ext_vram = '1') then
 						if (ext_have = '1' and vrd_addr = ext_vaddr) then
 							-- repeated cycle, after RDY was low
 							ext_state <= EXT_RD_OUT;
@@ -1347,6 +1446,7 @@ begin
 			when EXT_RD_SLOT =>
 				if (cp10 = '1') then
 					ext_ram <= '0';
+					ext_io <= ext_isio;	-- the address is stable now
 					ext_state <= EXT_RD_DATA;
 				end if;
 			when EXT_RD_DATA =>
@@ -1356,6 +1456,7 @@ begin
 				end if;
 			when EXT_RD_OUT =>
 				ext_have <= '0';
+				ext_io <= '0';
 				ext_dout <= '1';
 				ext_dbuf <= '1';
 				ext_state <= EXT_RD_HOLD;
@@ -1383,7 +1484,9 @@ begin
 				if (ccnt = 0) then
 					ext_data <= cd_in;
 					ext_dbuf <= '0';
-					if (ext_vram = '1') then
+					if (ext_isio = '1') then
+						ext_state <= EXT_WR_SLOT;
+					elsif (ext_vram = '1') then
 						-- vwr_p takes it from here
 						ext_state <= EXT_FREE;
 					else
@@ -1396,6 +1499,7 @@ begin
 					ext_ram <= '0';
 					ext_dout <= '1';
 					ext_wr <= '1';
+					ext_io <= ext_isio;
 					ext_state <= EXT_WR_END;
 				end if;
 			when EXT_WR_END =>
@@ -1407,6 +1511,7 @@ begin
 				ext_aout <= '0';
 				ext_dout <= '0';
 				ext_wr <= '0';
+				ext_io <= '0';
 				ext_state <= EXT_CPU;
 			when EXT_CPU =>
 				-- the CPU can get the next RAM slot
@@ -1433,7 +1538,7 @@ begin
 		cd_in, 
 		vd_in,
 		vd_out,
-		phi2_int,
+		phi2_reg,
 		dispen,
 		vsync,
 		hsync,
@@ -1464,7 +1569,7 @@ begin
 
 	dac_comp: DAC
 	port map (
-		phi2_int,
+		phi2_reg,
 		dac_sel,
 		rwb_in,
 		ca_in(3 downto 0),
@@ -1514,7 +1619,7 @@ begin
 		i2c_comp: pca9665_core
 		port map (
 			clk => i2c_clk,
-			phi2 => phi2_int,
+			phi2 => phi2_reg,
 			nres => nres,
 			sel => i2c_sel,
 			rwb => rwb_in,
@@ -1602,7 +1707,7 @@ begin
 	
 	spi_comp: SPI
 	port map (
-	   phi2_int,
+	   phi2_reg,
 	   cd_in,
 	   spi_dout,
 	   ca_in(1 downto 0),
@@ -1655,7 +1760,7 @@ begin
 	------------------------------------------------------
 	-- control registers
 	
-	Ctrl_P: process(sel0, phi2_int, rwb_in, reset, ca_in, D, reg_bank_sel)
+	Ctrl_P: process(sel0, phi2_reg, rwb_in, reset, ca_in, D, reg_bank_sel)
 	begin
 		if (reset = '1') then
 			vis_80_in <= '0';
@@ -1688,7 +1793,7 @@ begin
 			ext_start <= (others => '0');
 			ext_base <= (others => '0');
 			ext_ctl <= (others => '0');
-		elsif (falling_edge(phi2_int) and sel0='1' and rwb_in='0') then
+		elsif (falling_edge(phi2_reg) and sel0='1' and rwb_in='0') then
 			if (ca_in(3 downto 0) = x"0") then
 				-- register bank select: only $e8, $00, $fe, $ff are valid values,
 				-- and $fd on boards with HAS_EXT_BUS
@@ -1770,7 +1875,7 @@ begin
 		end if;
 	end process;
 
-	Ctrl_Rd: process(sel0, phi2_int, rwb_in, reset, ca_in, D, reg_bank_sel,
+	Ctrl_Rd: process(sel0, phi2_reg, rwb_in, reset, ca_in, D, reg_bank_sel,
 		vis_80_in, screenb0, isnocolmap, vis_enable, lockb0, boot, is8296, 
 		wp_rom9, wp_roma, wp_romb, wp_rompet, lowbank, hibank, mode,
 		bus_window_9, bus_window_c, bus_win_9_is_io, bus_win_c_is_io,
@@ -2067,9 +2172,7 @@ begin
 	
 			
 	-- data transfer between CPU data bus and video/memory data bus
-	vd_out_p: process(spi_dout, D, VA_select_d, FA_select_d, ramrwb_int, m_vramsel_out, vhi_int,
-			vd_in, rwb_in, phi2_int, spi_cs, vid_sel, vd_out, dac_sel, dac_dout, sel0, i2c_sel, reg_dout,
-			ext_act, ext_dout, ext_data, vx_wr, vx_data, vx_addr)
+	vd_out_p: process(spi_dout, D, VA_select_d, ramrwb_int, vhi_int, vx_wr, vx_data, vx_addr)
 	begin
 		-- upper byte of the video RAM data bus: CPU writes to $28-$2F, and writes
 		-- of another bus master
@@ -2100,45 +2203,45 @@ begin
 			VD <= (others => 'Z');
 		end case;
 	
-		case (FA_select_d) is
-		when FRA_IPL =>	
-			D <= spi_dout;
-		when FRA_CPU =>
-			if (rwb_in = '0' or phi2_int = '0') then
-				D <= (others => 'Z');
-			elsif(VA_select_d = VRA_CPU and m_vramsel_out = '1') then
-				D <= vd_in;
-			elsif (spi_cs = '1') then
-				D <= spi_dout;
-			elsif (vid_sel = '1') then
-				D <= vd_out;
-			elsif (dac_sel = '1') then
-				D <= dac_dout;
-			elsif (sel0 = '1' or i2c_sel = '1') then
-				D <= reg_dout;
-			else
-				D <= (others => 'Z');
-			end if;
-		when others =>
+	end process;
+
+	-- D: read data for the CPU, and for register accesses of another bus master (ext_p).
+	-- The video RAM data has the least time (TS_vread in the UCF), so it only goes
+	-- through one gate, together with the byte lane select in vd_in. All other data is
+	-- combined before, in d_reg, which is 0 while the video RAM is read.
+	d_vram <= '1' when FA_select_d = FRA_CPU and VA_select_d = VRA_CPU
+				and m_vramsel_out = '1' and ext_act = '0'
+			else '0';
+	d_reg <= (others => '0') when d_vram = '1' else
+			ext_data when ext_act = '1' and ext_dout = '1' else
+			spi_dout when spi_cs = '1' or FA_select_d = FRA_IPL else
+			vd_out when vid_sel = '1' else
+			dac_dout when dac_sel = '1' else
+			reg_dout when sel0 = '1' or i2c_sel = '1' else
+			(others => '0');
+	d_out_g: for i in 0 to 7 generate
+		d_out(i) <= (vd_in(i) and d_vram) or d_reg(i);
+	end generate;
+
+	d_oe_p: process(FA_select_d, d_vram, rwb_in, phi2_int, sel0, i2c_sel, vid_sel, dac_sel,
+			ext_act, ext_dout, ext_io, ext_rwb)
+	begin
+		if (ext_act = '1') then
+			-- access by another bus master
+			d_oe <= ext_dout or (ext_io and ext_rwb);
+		elsif (FA_select_d = FRA_IPL) then
+			d_oe <= '1';
+		elsif (FA_select_d = FRA_CPU) then
+			d_oe <= rwb_in and phi2_int
+				and (d_vram or sel0 or i2c_sel or vid_sel or dac_sel);	-- sel0 includes spi_cs
+		else
 			-- the I2C cycles have CS/A bus timing, so they do not end in a CPU
 			-- slot in the slower modes: drive D until phi2 falls
-			if (i2c_sel = '1' and rwb_in = '1' and phi2_int = '1') then
-				D <= reg_dout;
-			else
-				D <= (others => 'Z');
-			end if;
-		end case;
-
-		if (ext_act = '1') then
-			-- access by another bus master (ext_p)
-			if (ext_dout = '1') then
-				D <= ext_data;
-			else
-				D <= (others => 'Z');
-			end if;
+			d_oe <= rwb_in and phi2_int and i2c_sel;
 		end if;
-		
 	end process;
+
+	D <= d_out when d_oe = '1' else (others => 'Z');
 	
 	------------------------------------------------------
 	-- IPL logic

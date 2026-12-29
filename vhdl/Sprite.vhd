@@ -268,14 +268,16 @@ begin
 						when "00" =>
 							outbits(3 downto 0) <= bgcol;
 							ison_int <= '0';
-						when "01" => 
+						-- order as in the VIC-II. Note: cur(0) is the left bit, so
+						-- cur is the reversed bit pair
+						when "10" =>	-- bit pair 01: multicolour 0 (r46)
 							outbits(3 downto 0) <= mcol1;
 							ison_int <= '1';
-						when "10" => 
-							outbits(3 downto 0) <= mcol2;
-							ison_int <= '1';
-						when "11" => 
+						when "01" =>	-- bit pair 10: individual sprite colour
 							outbits(3 downto 0) <= fgcol;
+							ison_int <= '1';
+						when "11" =>	-- bit pair 11: multicolour 1 (r47)
+							outbits(3 downto 0) <= mcol2;
 							ison_int <= '1';
 						when others =>
 							ison_int <= '0';

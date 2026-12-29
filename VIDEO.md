@@ -557,6 +557,16 @@ both coordinates X and Y overflow bits from register 0 or 1 respectively to regi
 The control bits have been combined into register 3. A sprite can be enabled, expanded in X and/or Y direction as in the VIC-II.
 Also the multicolour mode can be set.
 
+In multicolour mode, two bits of the sprite data select the colour of a pixel, which is then twice as wide. The order is the same as in the VIC-II:
+
+- 00: transparent
+- 01: sprite multicolour 0 (r46)
+- 10: individual sprite colour (r64-r71 when r63=6; r72-r79 for sprites 8-15)
+- 11: sprite multicolour 1 (r47)
+
+Note that this is different from the multicolour text mode of the VIC-II, where 11 is the individual colour.
+FPGA builds from before the end of December 2026 have a different order: 01 is r47, 10 is r46, and 11 is the individual sprite colour.
+
 The sprite data priority determines, as in the VIC-II, if the sprite displays above the raster data (character or hires data).
 The sprite border flag determines, if the sprite is being shown on top of the border - so, no need to "open borders" to get sprites in the border :-)
 

@@ -1501,15 +1501,25 @@ begin
 	
 	pbr_diB <= "00000000";
 	
-	-- block ram uses rising edge on clk signal
-	pbr_clkA <= not(dotclk(1));
+	-- block ram uses rising edge on clk signal, i.e. this is the falling qclk edge.
+	-- memclk is dotclk(1), and at full speed a CPU cycle ends when it goes low
+	pbr_clkA <= not(qclk);
 	
-	pbr_enA <= '1' when crtc_sel = '1' 
+	-- Read when memclk goes high, in the middle of the CPU cycle, so the data is there
+	-- before the cycle ends. This is done in each cycle, so only the address, but
+	-- not the select signal has to be stable at this time.
+	-- Write when memclk goes low, at the end of the CPU cycle.
+	-- (Before, reads were done at the end of the cycle as well. The CPU then got the
+	-- data of the previous read access.)
+	pbr_weA <= '1' when crtc_sel = '1' 
 							and crtc_is_data = '1' 
 							and window_palette_access = '1'
+							and crtc_rwb = '0'
+							and dotclk(1 downto 0) = "11"
 					else '0';
 					
-	pbr_weA <= not(crtc_rwb);
+	pbr_enA <= '1' when dotclk(1 downto 0) = "01" or pbr_weA = '1'
+					else '0';
 	
 	pbr_addrA(3 downto 0) <= window_palette_index;
 	pbr_addrA(4) <= window_palette_alt;

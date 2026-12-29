@@ -578,7 +578,9 @@ The mode at the time a coordinate register is written determines how it is count
 
 The size of a sprite pixel does not depend on the 80 column or double resolution modes: it is two VGA pixels wide (one with the "fine resolution" bit set) and always two rasterlines high, each doubled by the X- and Y-expand bits.
 
-In VGA pixels, with the first visible pixel being 0, a sprite is displayed from X - 39 on (X - 40 with the "fine resolution" bit), and the display window from r38 * 8 - 33 on. Bit 0 of X only has an effect with the "fine resolution" bit set. Vertically, a sprite is displayed from rasterline Y + 2 on, and the display window from rasterline r39 + 1 on (see r30/r31). Bit 0 of Y is ignored, bit 0 of r39 is used instead.
+In VGA pixels, with the first visible pixel being 0, a sprite is displayed from X - 39 on (X - 40 with the "fine resolution" bit), and the display window from r38 * 8 - 33 on. Bit 0 of X only has an effect with the "fine resolution" bit set. Vertically, a sprite is displayed from rasterline Y + 2 on, and the display window from rasterline r39 + 1 on (see r30/r31). Bit 0 of Y is ignored, the inverted bit 0 of r39 is used instead. So the sprite pixels, which are two rasterlines high, always line up with those of the display.
+
+FPGA builds from before the end of December 2026 use bit 0 of r39 without inverting it, so there the sprites are always one rasterline too high or too low.
 
 #### Sprite Mapping
 
@@ -593,7 +595,13 @@ The uppermost two address bits 14 and 15 for the sprite data are also taken from
 
 ## Colour Palette
 
-The colour palette is the same as the C128 VDC's.
+The palette registers r64-r95 (with r63=0) contain a colour as `RRRGGGBB`, i.e. three bits for red (bits 7-5) and green (bits 4-2), and two for blue (bits 1-0).
+
+Current hardware only has six bits for the video output, both for VGA and HDMI. There, only the bits `RRxGGxBB` are used, which gives four levels per colour, and 64 different colours. Bits 5 and 2 are stored, and can be read back, but have no effect. For future hardware, set them as if all eight bits are used.
+
+Note that in FPGA builds from before the end of December 2026, reading a palette register at full CPU speed returns the value of the previous palette read. A program that needs to run on these can simply read each register twice.
+
+The default colour palette is the same as the C128 VDC's.
 
 - 0: black
 - 1: dark grey

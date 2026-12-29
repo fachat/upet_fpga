@@ -149,8 +149,11 @@ begin
 	enable_p: process (h_enable)
 	begin
 		if (falling_edge(h_enable)) then
+			-- The display window starts in the rasterline after vsync_pos, so the inverted
+			-- bit 0 of vsync_pos lines up the (two rasterlines high) sprite pixels
+			-- with those of the display
 			if (s_enabled = '1' and (
-					(is_tv = '0' and y_addr(9 downto 1) = y_pos(9 downto 1) and y_addr(0) = vsync_pos0)
+					(is_tv = '0' and y_addr(9 downto 1) = y_pos(9 downto 1) and y_addr(0) = not(vsync_pos0))
 					or (is_tv = '1' and y_addr(9) = '0' and y_addr(8 downto 0) = y_pos(9 downto 1))
 					)) then
 				enabled_int <= '1';

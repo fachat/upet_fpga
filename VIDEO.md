@@ -165,6 +165,10 @@ Sprite registers (subject to change):
 - r46: SPRT_MCOL1: sprite multicolor 0 (VIC-II)
 - r47: SPRT_MCOL2: sprite multicolor 1 (VIC-II)
 
+- r48: SPRT_BRDR2: sprite-border collision (reserved, sprites 8-15)
+- r49: SPRT_SPRT2: sprite-sprite collision (VIC-II) (reserved, sprites 8-15)
+- r50: SPRT_RSTR2: sprite-data collision (VIC-II) (reserved, sprites 8-15)
+
 - r63: REGWIN_SEL: register window selector for r64-r95
   - reset value: 0
   - valid values:
@@ -232,6 +236,9 @@ Palette registers:
 - when r63=0:
   - r64-r79: normal palette entries 0-15
   - r80-r95: alternate palette entries 0-15
+
+- when r64=1,2,3:
+  - reserved for larger palette entries, e.g. going to 24 bit colour depth in HDMI builds. Plan is to auto-set them when writing the r63=0 registers to keep compatibility.
 
 The sprite count is selected by a generic passed from the shell/top-level VHDL into the Video block. In 8-sprite builds, only register windows 0, 4, and 6 are valid. In 16-sprite builds, window 5 is additionally enabled, sprite colour window 6 expands to r79, and the sprite pointer table grows from the top 8 bytes of the selected page to the top 16 bytes.
 

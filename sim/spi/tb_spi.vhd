@@ -183,6 +183,14 @@ begin
 					end if;
 				end loop;
 			end if;
+			if style = 'T' then
+				-- byte 0 is the command, the others are read-triggered: MOSI must stay high
+				for k in 1 to nbytes loop
+					if mosi_log((mosi_start + k) mod 256) /= x"ff" then
+						errors := errors + 1;
+					end if;
+				end loop;
+			end if;
 			report "slow=" & boolean'image(slow) & " style=" & style &
 				" bytes=" & integer'image(nbytes) & " errors=" & integer'image(errors);
 			tot_err := tot_err + errors;

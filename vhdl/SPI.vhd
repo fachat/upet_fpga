@@ -88,6 +88,7 @@ architecture Behavioral of SPI is
 	signal ack_txd: std_logic;			-- ack txd is now taken and empty
 	signal ack_rxtx: std_logic;
 	signal serin_d: std_logic;
+	signal rx_only: std_logic;			-- transfer started by reading the data register
 
 	-- slow clock enable
 	signal slow_s: std_logic_vector(2 downto 0);	-- synchronizer for spislowclk
@@ -198,6 +199,7 @@ begin
 			stat <= (others => '0');
 			ack_txd <= '0';
 			run_sr <= '0';
+			rx_only <= '1';
 			ce_r <= '0';
 		elsif (rising_edge(spiclk)) then
 			-- with rising memclk
@@ -211,9 +213,11 @@ begin
 					ack_txd <= '1';
 					sr <= txd;
 					run_sr <= '1';
+					rx_only <= '0';
 
 				elsif (run_sr_d = '0' and start_rx = '1') then
 					run_sr <= '1';
+					rx_only <= '1';
 
 				elsif (ipl = '1' or run_sr_d = '1') then
 
@@ -259,7 +263,11 @@ begin
 		end if;
 	end process;
 
-	serout <= sr(7);
+	-- Send ones when only reading. Otherwise the shift register sends out the
+	-- byte received before, e.g. the whole boot image while loading from flash.
+	-- An SD card is in SD mode after power up, where it ignores its select line
+	-- and takes parts of that as commands.
+	serout <= sr(7) or rx_only;
 	serclk <= stat(0) xor cpol xor (run_sr and cpha);
 
 end Behavioral;

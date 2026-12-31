@@ -18,6 +18,7 @@
 --   G07 8296 config register     G15 is8296 input
 --   G08 boot                     G16 random cross-check against the model
 --   G17 extended RAM banks $20-$2F (ext_ram, ublane)
+--   G18 HSG card window at $AFxx (hsg_on, hsgsel)
 --
 -- Generics:
 --   RANDOM_VECTORS  number of random cycles in G16
@@ -56,6 +57,8 @@ architecture sim of tb_mapper is
 
 	signal o_valid, o_ffsel, o_iosel, o_iowin, o_memsel, o_vramsel, o_framsel, o_dbg : std_logic;
 	signal o_ublane : std_logic;
+	signal hsg_on : std_logic := '0';
+	signal o_hsgsel : std_logic;
 	signal o_ra   : std_logic_vector(19 downto 8);
 
 begin
@@ -80,6 +83,8 @@ begin
 		memsel         => o_memsel,
 		vramsel        => o_vramsel,
 		framsel        => o_framsel,
+		hsg_on         => hsg_on,
+		hsgsel         => o_hsgsel,
 		boot           => c.boot,
 		lowbank        => c.lowbank,
 		hibank         => c.hibank,
@@ -1156,6 +1161,47 @@ begin
 				cc.lowbank := x"00";
 			end loop;
 		end loop;
+		end_group;
+
+		------------------------------------------------------------------
+		begin_group("G18 HSG card window at $AFxx");
+		do_reset;
+		for m in 0 to 5 loop
+			-- normal, $e80b in video RAM, ROM write protected, 8296 map, 8296 map with I/O peek
+			-- through; card off
+			hsg_on <= '1';
+			cc.hibank := x"01"; cc.wp_romA := '0';
+			write_cfg(x"00");
+			case m is
+				when 1 => cc.hibank := x"13";
+				when 2 => cc.wp_romA := '1';
+				when 3 => write_cfg(x"80");
+				when 4 => write_cfg(x"E0");
+				when 5 => hsg_on <= '0';
+				when others => null;
+			end case;
+			for b in 0 to 2 loop
+				for p in 0 to 255 loop
+					for rwi in 0 to 1 loop
+						cycle(pg(b), pg(p), bit_of(rwi, 0));
+						if (b = 0 and p = 16#AF# and m < 3) then
+							expect("hsg: sel", o_hsgsel, '1');
+							expect("hsg: no framsel", o_framsel, '0');
+							expect("hsg: no vramsel", o_vramsel, '0');
+							expect("hsg: no iosel", o_iosel, '0');
+							expect("hsg: no memsel", o_memsel, '0');
+						else
+							expect("hsg: no sel", o_hsgsel, '0');
+							check_model;
+						end if;
+					end loop;
+				end loop;
+			end loop;
+			cycle(x"00", x"AF", '1', '0', '0');
+			expect("hsg: invalid cycle", o_hsgsel, '0');
+		end loop;
+		hsg_on <= '0';
+		cc.hibank := x"01"; cc.wp_romA := '0';
 		end_group;
 
 		------------------------------------------------------------------

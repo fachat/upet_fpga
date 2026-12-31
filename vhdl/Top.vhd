@@ -54,7 +54,10 @@ entity Top is
 		-- in register bank $fd. RDY of the bus goes to the FPGA only (rdy, rdyout),
 		-- which stops the CPU with phi2 high. '0': only the address and data drivers are switched off, and CPU
 		-- accesses to the bus are not held back
-		HAS_EXT_BUS:  std_logic:= '0'
+		HAS_EXT_BUS:  std_logic:= '0';
+		-- '1': EF9365 / EF9366 compatible drawing engine in the registers of the
+		-- Viccy (r63 = 255), see EF936x.vhd. '0' saves about 800 LUTs
+		HAS_GDP:      std_logic:= '1'
 	);
     Port ( 
 	-- clock
@@ -424,6 +427,40 @@ architecture Behavioral of Top is
 	signal i2c_gap: std_logic_vector(3 downto 0);
 	signal i2c_wait: std_logic;
 	
+	-- EF936x drawing engine (HAS_GDP)
+	signal gdp_sel: std_logic;
+	signal gdp_rs: std_logic_vector(4 downto 0);
+	signal gdp_dout: std_logic_vector(7 downto 0);
+	signal gdp_irq: std_logic;
+	signal gdp_irq_clr: std_logic;
+	signal gdp_req: std_logic;	-- needs the next video RAM slot
+	signal gdp_we: std_logic;	-- to write
+	signal gdp_lock: std_logic;	-- to write back the byte from the previous slot
+	signal gdp_addr: std_logic_vector(19 downto 0);
+	signal gdp_data: std_logic_vector(7 downto 0);
+	signal gdp_vgrant: std_logic;	-- the next video RAM slot is for the drawing engine
+	signal gdp_slot_w: std_logic;	-- the current slot is a write of the drawing engine
+	signal gdp_csel: std_logic;	-- register select, from the Viccy or the HSG card
+	signal gdp_crs: std_logic_vector(4 downto 0);
+	signal gdp_base: std_logic_vector(7 downto 0);
+	signal gdp_bank: std_logic_vector(3 downto 0);
+	signal gdp_256: std_logic;
+	signal gdp_rdata: std_logic_vector(7 downto 0);
+
+	-- HSG card emulation at $AFxx (HAS_GDP)
+	signal hsg_en: std_logic;	-- $e801 bit 0 in register bank $fc
+	signal m_hsgsel: std_logic;
+	signal hsg_sel: std_logic;
+	signal hsg_dout: std_logic_vector(7 downto 0);
+	signal hsg_epage: std_logic;	-- $AF00 bit 1: page to draw in (512x256 only)
+	signal hsg_xor: std_logic;	-- $AF00 bit 2: read-modify-write
+	signal hsg_disp: std_logic;	-- $AF00 bit 3: display the graphics
+	signal hsg_dpage: std_logic;	-- $AF00 bit 4: page to display (512x256 only)
+	signal hsg_epage_g: std_logic;
+	signal hsg_vbase: std_logic_vector(7 downto 0);
+	signal vid_ext: std_logic;	-- video fetch from the bitmap of the drawing engine
+	signal vid_vblank: std_logic;
+
 	signal bus_window_c: std_logic;	-- map $00Cxxx to MEMSEL too
 	signal bus_window_9: std_logic; -- map $009xxx to MEMSEL
 	signal bus_win_9_is_io: std_logic;
@@ -528,6 +565,9 @@ architecture Behavioral of Top is
 	   vramsel: out std_logic;
 	   framsel: out std_logic;
 
+	   hsg_on: in std_logic;
+	   hsgsel: out std_logic;
+
 	   boot: in std_logic;
 	   lowbank: in std_logic_vector(7 downto 0);
 		hibank : in std_logic_vector(7 downto 0);
@@ -559,7 +599,8 @@ architecture Behavioral of Top is
 	
 	component Video is
 	  Generic (
-	  	NUM_SPRITES: integer := 8
+	  	NUM_SPRITES: integer := 8;
+	  	HAS_GDP: std_logic := '0'
 	  );
 	  Port ( 
 	   A : out  STD_LOGIC_VECTOR (15 downto 0);
@@ -595,8 +636,56 @@ architecture Behavioral of Top is
 		irq_out : out std_logic;
 		
 		dbg_out : out std_logic;
-	   reset : in std_logic
+	   reset : in std_logic;
+
+		gdp_sel : out std_logic;
+		gdp_rs : out std_logic_vector(4 downto 0);
+		gdp_dout : in std_logic_vector(7 downto 0);
+		gdp_irq : in std_logic;
+		gdp_irq_clr : out std_logic;
+		vblank : out std_logic;
+		ext_disp : in std_logic;
+		ext_256 : in std_logic;
+		ext_base : in std_logic_vector(7 downto 0);
+		ext_fetch : out std_logic
 	 );
+	end component;
+
+	component EF936x is
+	  Generic (
+		HAS_EXT_RAM: std_logic := '0'
+	  );
+	  Port (
+		phi2: in std_logic;
+		sel: in std_logic;
+		rs: in std_logic_vector(4 downto 0);
+		rwb: in std_logic;
+		din: in std_logic_vector(7 downto 0);
+		dout: out std_logic_vector(7 downto 0);
+		irq: out std_logic;
+		irq_clr: in std_logic;
+
+		qclk: in std_logic;
+		dotclk: in std_logic_vector(1 downto 0);
+		vblank: in std_logic;
+
+		mem_req: out std_logic;
+		mem_we: out std_logic;
+		mem_lock: out std_logic;
+		mem_gnt: in std_logic;
+		mem_addr: out std_logic_vector(19 downto 0);
+		mem_dout: out std_logic_vector(7 downto 0);
+		mem_din: in std_logic_vector(7 downto 0);
+
+		hsg_xor: in std_logic;
+		hsg_page: in std_logic;
+		o_base: out std_logic_vector(7 downto 0);
+		o_bank: out std_logic_vector(3 downto 0);
+		o_256: out std_logic;
+		o_data: out std_logic_vector(7 downto 0);
+
+		reset: in std_logic
+	  );
 	end component;
 
    component DAC is
@@ -967,6 +1056,8 @@ begin
 	   m_memsel,
 	   m_vramsel_out,
 	   m_framsel_out,
+	   hsg_en,
+	   m_hsgsel,
 	   boot,
 	   lowbank,
 		hibank,
@@ -1295,16 +1386,22 @@ begin
 		end if;
 	end process;
 
-	-- like VA_select_d: address and data stay stable for half a qclk after /RAMWE
+	-- like VA_select_d: address and data stay stable for half a qclk after /RAMWE.
+	-- The slots of the drawing engine use the same path (VRA_EXT). Its write data is
+	-- there one qclk after the start of the slot, i.e. before /RAMWE goes low
 	vx_p: process(q50m)
 	begin
 		if (rising_edge(q50m)) then
-			vx_wr <= vwr_slot;
-			vx_data <= vwr_data;
+			vx_wr <= vwr_slot or gdp_slot_w;
 			if (vwr_slot = '1') then
+				vx_data <= vwr_data;
 				vx_addr <= vwr_addr;
-			else
+			elsif (vrd_slot = '1') then
+				vx_data <= gdp_data;
 				vx_addr <= vrd_addr;
+			else
+				vx_data <= gdp_data;
+				vx_addr <= gdp_addr;
 			end if;
 		end if;
 	end process;
@@ -1531,7 +1628,8 @@ begin
 	--
 	viccy: Video
 	generic map (
-		NUM_SPRITES => NUM_SPRITES
+		NUM_SPRITES => NUM_SPRITES,
+		HAS_GDP => HAS_GDP
 	)
 	port map (
 		va_out,
@@ -1557,12 +1655,158 @@ begin
 		v_out,
 		irq_out,
 		v_dbg_out,
-		reset
+		reset,
+		gdp_sel,
+		gdp_rs,
+		gdp_dout,
+		gdp_irq,
+		gdp_irq_clr,
+		vid_vblank,
+		hsg_disp,
+		gdp_256,
+		hsg_vbase,
+		vid_ext
 	);
 
 	vgraphic <= not(graphic);
 	
 	pxl_out <= v_out;
+
+	------------------------------------------------------
+	-- EF936x drawing engine
+	--
+	-- Video RAM slots: after video, bus master and DAC, but before the CPU. At full
+	-- speed, the CPU requests every slot before its address is known, so it would never
+	-- leave one to the engine. A CPU cycle that does not use the video RAM goes on
+	-- during a slot of the engine. When it needs the video RAM, it waits (wait_ram),
+	-- and gets the next slot, or the one after that when the engine has read a byte
+	-- and has to write it back (gdp_lock). This way the CPU cannot write to the same byte
+	-- in between. At 1-4 MHz, vreq_cpu is only set when the CPU needs its slot.
+	--
+	-- The registers of the chip are also at $AF70-$AF7F, see the HSG card below.
+
+	gdp_g: if HAS_GDP = '1' generate
+
+		gdp_vgrant <= gdp_req and not(vreq_ipl) and not(vreq_video) and not(ext_vgrant) and not(vreq_dac)
+				and (gdp_lock or not(vreq_cpu and wait_ram));
+
+		gdp_slot_p: process(reset, q50m)
+		begin
+			if (reset = '1') then
+				gdp_slot_w <= '0';
+			elsif (falling_edge(q50m) and cp10 = '1') then
+				gdp_slot_w <= gdp_vgrant and gdp_we;
+			end if;
+		end process;
+
+		gdp_comp: EF936x
+		generic map (
+			HAS_EXT_RAM => HAS_EXT_RAM
+		)
+		port map (
+			phi2 => phi2_reg,
+			sel => gdp_csel,
+			rs => gdp_crs,
+			rwb => rwb_in,
+			din => cd_in,
+			dout => gdp_dout,
+			irq => gdp_irq,
+			irq_clr => gdp_irq_clr,
+			qclk => q50m,
+			dotclk => dotclk(1 downto 0),
+			vblank => vid_vblank,
+			mem_req => gdp_req,
+			mem_we => gdp_we,
+			mem_lock => gdp_lock,
+			mem_gnt => gdp_vgrant,
+			mem_addr => gdp_addr,
+			mem_dout => gdp_data,
+			mem_din => vd_in,
+			hsg_xor => hsg_xor,
+			hsg_page => hsg_epage_g,
+			o_base => gdp_base,
+			o_bank => gdp_bank,
+			o_256 => gdp_256,
+			o_data => gdp_rdata,
+			reset => reset
+		);
+	end generate;
+
+	no_gdp_g: if HAS_GDP /= '1' generate
+		gdp_dout <= (others => '0');
+		gdp_irq <= '0';
+		gdp_req <= '0';
+		gdp_we <= '0';
+		gdp_lock <= '0';
+		gdp_addr <= (others => '0');
+		gdp_data <= (others => '0');
+		gdp_vgrant <= '0';
+		gdp_slot_w <= '0';
+		gdp_base <= (others => '0');
+		gdp_bank <= (others => '0');
+		gdp_256 <= '0';
+		gdp_rdata <= (others => '0');
+	end generate;
+
+	------------------------------------------------------
+	-- HSG card (High Speed Graphics for the CBM 8032), with the drawing engine
+	--
+	-- With hsg_en, the page $AFxx in bank 0 are the registers of the card:
+	--   $AF00-$AF0F  mode register, write only
+	--   $AF10-$AF1F  bit 0: light pen contact, always 0
+	--   $AF20-$AF3F  byte read by command $0F, inverted. The leftmost pixel is in bit 0
+	--   $AF70-$AF7F  EF9365 / EF9366
+	-- Note: this is how the ROM of the card (324381-01b) uses them. The manual has other
+	-- numbers for some of the mode register bits, and $AF30 for the data byte.
+	-- Where the bitmap is, and which of the two chips it is, is set with r80-r85.
+
+	hsg_sel <= m_hsgsel and not(ext_act);
+
+	gdp_csel <= gdp_sel or (hsg_sel and To_Std_Logic(ca_in(7 downto 4) = x"7"));
+	gdp_crs <= '0' & ca_in(3 downto 0) when hsg_sel = '1' else gdp_rs;
+
+	-- there is only a second page with 512x256
+	hsg_epage_g <= hsg_epage and gdp_256;
+	hsg_vbase(7) <= gdp_base(7);
+	hsg_vbase(6) <= gdp_base(6) xor (hsg_dpage and gdp_256);
+	hsg_vbase(5 downto 0) <= gdp_base(5 downto 0);
+
+	hsg_rd_p: process(ca_in, gdp_dout, gdp_rdata)
+	begin
+		hsg_dout <= (others => '0');
+		if (ca_in(7 downto 4) = x"7") then
+			hsg_dout <= gdp_dout;
+		elsif (ca_in(7 downto 5) = "001") then
+			for i in 0 to 7 loop
+				hsg_dout(i) <= not(gdp_rdata(7 - i));
+			end loop;
+		end if;
+	end process;
+
+	hsg_p: process(reset, phi2_reg)
+	begin
+		if (reset = '1') then
+			hsg_en <= '0';
+			hsg_epage <= '0';
+			hsg_xor <= '0';
+			hsg_disp <= '0';
+			hsg_dpage <= '0';
+		elsif (falling_edge(phi2_reg)) then
+			if (sel0 = '1' and rwb_in = '0' and reg_bank_sel = x"fc" and ca_in(3 downto 0) = x"1") then
+				-- also resets the mode register, so the display is back to normal
+				hsg_en <= D(0) and HAS_GDP;
+				hsg_epage <= '0';
+				hsg_xor <= '0';
+				hsg_disp <= '0';
+				hsg_dpage <= '0';
+			elsif (hsg_sel = '1' and rwb_in = '0' and ca_in(7 downto 4) = x"0") then
+				hsg_epage <= D(1);
+				hsg_xor <= D(2);
+				hsg_disp <= D(3);
+				hsg_dpage <= D(4);
+			end if;
+		end if;
+	end process;
 
 	------------------------------------------------------
 	-- DAC interface
@@ -1796,9 +2040,10 @@ begin
 		elsif (falling_edge(phi2_reg) and sel0='1' and rwb_in='0') then
 			if (ca_in(3 downto 0) = x"0") then
 				-- register bank select: only $e8, $00, $fe, $ff are valid values,
-				-- and $fd on boards with HAS_EXT_BUS
+				-- $fd on boards with HAS_EXT_BUS, and $fc with HAS_GDP (see hsg_p)
 				if (D = x"e8" or D = x"00" or D = x"fe" or D = x"ff"
-						or (D = x"fd" and HAS_EXT_BUS = '1')) then
+						or (D = x"fd" and HAS_EXT_BUS = '1')
+						or (D = x"fc" and HAS_GDP = '1')) then
 					reg_bank_sel <= D;
 				end if;
 			elsif (reg_bank_sel = x"fd" and HAS_EXT_BUS = '1') then
@@ -1880,7 +2125,7 @@ begin
 		wp_rom9, wp_roma, wp_romb, wp_rompet, lowbank, hibank, mode,
 		bus_window_9, bus_window_c, bus_win_9_is_io, bus_win_c_is_io,
 		vidblock, page9_map, hdmi_on, vsize, hpd_s, --, pageA_map
-		ext_size, ext_start, ext_base, ext_ctl
+		ext_size, ext_start, ext_base, ext_ctl, hsg_en
 	)
 		variable name_idx: integer range 0 to 14;
 	begin
@@ -1960,6 +2205,13 @@ begin
 				when x"5" => s0_d(2 downto 0) <= ext_ctl;
 				when others => s0_d <= (others => '0');	-- $e804: reserved for A16-A23
 				end case;
+			elsif (reg_bank_sel = x"fc" and HAS_GDP = '1') then
+				-- Bank $fc: hardware extensions
+				if (ca_in(3 downto 0) = x"0") then
+					s0_d <= x"fc";
+				elsif (ca_in(3 downto 0) = x"1") then
+					s0_d(0) <= hsg_en;		-- HSG card
+				end if;
 			elsif (reg_bank_sel = x"00") then
 				-- Bank $00: $e800 = $00; $e801-$e80f = hardware info
 				case (ca_in(3 downto 0)) is
@@ -2003,6 +2255,8 @@ begin
 					VA_select <= VRA_EXT;
 				elsif (vreq_dac = '1') then
 					VA_select <= VRA_DAC;
+				elsif (gdp_vgrant = '1') then
+					VA_select <= VRA_EXT;
 				elsif (vreq_cpu = '1') then
 					-- potential CPU access (depending on vramsel)
 					VA_select <= VRA_CPU;
@@ -2064,10 +2318,11 @@ begin
 				-- byte lanes, set together with the chip selects and held until
 				-- the next slot's cp01 (so they never change while a chip is
 				-- selected). Upper lane only for CPU accesses to $20-$2F and for
-				-- another bus master; IPL, video, DAC and sprites always use the lower lane.
+				-- another bus master and the drawing engine; IPL, video, DAC and sprites always
+				-- use the lower lane.
 				if (HAS_EXT_RAM = '1' and VA_select = VRA_CPU) then
 					vhi_int <= m_ublane;
-				elsif (HAS_EXT_BUS = '1' and VA_select = VRA_EXT) then
+				elsif (HAS_EXT_RAM = '1' and VA_select = VRA_EXT) then
 					vhi_int <= vx_addr(19);
 				else
 					vhi_int <= '0';
@@ -2094,7 +2349,7 @@ begin
 	
 	v_out_p2: process(q50m, memclk, VA_select, reset,
 			ipl_va, ca_in, ma_out, dac_dma_addr, va_out, VA_select_d, FA_select_d,
-			ext_act, ext_aout, ext_wr, ext_ma, ext_addr, vx_addr)
+			ext_act, ext_aout, ext_wr, ext_ma, ext_addr, vx_addr, gdp_bank, vid_ext)
 	begin
 
 		-- keep VA, ramrwb etc stable one half qclk cycle after
@@ -2154,7 +2409,10 @@ begin
 				VA <= dac_dma_addr(18 downto 0);
 			when VRA_VIDEO =>  
 				VA(15 downto 0) <= va_out(15 downto 0);
-				VA(18 downto 16) <= (others => '0');
+				-- only the bitmap of the drawing engine can be in another bank
+				VA(16) <= gdp_bank(0) and vid_ext;
+				VA(17) <= gdp_bank(1) and vid_ext;
+				VA(18) <= gdp_bank(2) and vid_ext;
 			when others =>
 				VA 	<= (others => '0');
 			end case;
@@ -2175,10 +2433,10 @@ begin
 	vd_out_p: process(spi_dout, D, VA_select_d, ramrwb_int, vhi_int, vx_wr, vx_data, vx_addr)
 	begin
 		-- upper byte of the video RAM data bus: CPU writes to $28-$2F, and writes
-		-- of another bus master
+		-- of another bus master or the drawing engine
 		if (HAS_EXT_RAM = '1' and VA_select_d = VRA_CPU and ramrwb_int = '0' and vhi_int = '1') then
 			VDH <= D;
-		elsif (HAS_EXT_BUS = '1' and VA_select_d = VRA_EXT and vx_wr = '1' and vx_addr(19) = '1') then
+		elsif (HAS_EXT_RAM = '1' and VA_select_d = VRA_EXT and vx_wr = '1' and vx_addr(19) = '1') then
 			VDH <= vx_data;
 		else
 			VDH <= (others => 'Z');
@@ -2218,12 +2476,13 @@ begin
 			vd_out when vid_sel = '1' else
 			dac_dout when dac_sel = '1' else
 			reg_dout when sel0 = '1' or i2c_sel = '1' else
+			hsg_dout when hsg_sel = '1' else
 			(others => '0');
 	d_out_g: for i in 0 to 7 generate
 		d_out(i) <= (vd_in(i) and d_vram) or d_reg(i);
 	end generate;
 
-	d_oe_p: process(FA_select_d, d_vram, rwb_in, phi2_int, sel0, i2c_sel, vid_sel, dac_sel,
+	d_oe_p: process(FA_select_d, d_vram, rwb_in, phi2_int, sel0, i2c_sel, vid_sel, dac_sel, hsg_sel,
 			ext_act, ext_dout, ext_io, ext_rwb)
 	begin
 		if (ext_act = '1') then
@@ -2233,7 +2492,7 @@ begin
 			d_oe <= '1';
 		elsif (FA_select_d = FRA_CPU) then
 			d_oe <= rwb_in and phi2_int
-				and (d_vram or sel0 or i2c_sel or vid_sel or dac_sel);	-- sel0 includes spi_cs
+				and (d_vram or sel0 or i2c_sel or vid_sel or dac_sel or hsg_sel);	-- sel0 includes spi_cs
 		else
 			-- the I2C cycles have CS/A bus timing, so they do not end in a CPU
 			-- slot in the slower modes: drive D until phi2 falls

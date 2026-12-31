@@ -118,13 +118,15 @@ The following are the internal Viccy registers:
   - bit 1: sprite/bitmap collision enable
   - bit 2: sprite/sprite collision enable
   - bit 3: sprite/border collision enable
-  - bit 7-4: unused
+  - bit 4: drawing engine enable (see [Drawing engine](#drawing-engine))
+  - bit 7-5: unused
 - r36: IRQ_STAT: IRQ status; read the interrupt status. Clear by writing 1s into relevant bits (VIC-II)
   - bit 0: raster match occured
   - bit 1: sprite/bitmap collision occured
   - bit 2: sprite/sprite collision occured
   - bit 3: sprite/border collision occured
-  - bit 6-4: unused
+  - bit 4: drawing engine interrupt. Same as bit 7 of its STATUS register r64 (when r63=255); writing 1 clears it there too
+  - bit 6-5: unused
   - bit 7: one when interrupt has occurred
 - r37: SYNC: sync status
   - bit 5: vsync
@@ -171,6 +173,7 @@ Sprite registers (subject to change):
     - 4: r64-r95 = sprite control registers (old r48-r79)
     - 5: if the shell/top-level build enables 16 sprites, r64-r95 = sprite control registers for sprites 8-15
     - 6: r64-r71 = sprite foreground colours for sprites 0-7; in 16-sprite builds r72-r79 = sprite foreground colours for sprites 8-15
+    - 255: r64-r95 = drawing engine, see [Drawing engine](#drawing-engine). In builds without it, this value is ignored, and r63 does not read back as 255
   - writes with any other value are ignored
 
 - r64-67: VCCY_SPRT_BASE_0: Sprite 0 (when r63=4)
@@ -592,6 +595,309 @@ R42 defines the page in the video bank that contains the sprite data pointers in
 Each sprite data pointer defines address bits 6-13, so it points to a 64 byte block (of which 63 are used for sprite data). 
 The uppermost two address bits 14 and 15 for the sprite data are also taken from r42, from bits 6 and 7.
 
+
+## Drawing engine
+
+The drawing engine draws lines, characters and blocks into the video RAM. It is compatible with the drawing part
+of the Thomson EF9365 and EF9366 graphic display processors, that were used on the "HSG" (High Speed Graphics) board
+for the PET. See the [datasheet](docs/EF9365.PDF) and the [HSG manual](docs/hsg-manual-english.pdf).
+
+The engine only draws. To see the picture, set up a hires mode of the Viccy that displays the same memory.
+
+Set r63 to 255 to access its registers in r64-r95. Before using it, write 255 to r63 and read it back: FPGA builds without
+the engine do not accept this value.
+
+### EF9365/EF9366 registers
+
+These are the 16 registers of the original chip, at r64 plus the register number of the datasheet:
+
+- r64: read: STATUS
+  - bit 0: 1= no light pen sequence running
+  - bit 1: vertical blanking, i.e. above or below the display window of the Viccy
+  - bit 2: 1= ready for a command
+  - bit 3: X/Y is outside of the drawing window
+  - bit 4: interrupt: light pen sequence ended
+  - bit 5: interrupt: vertical blanking started
+  - bit 6: interrupt: ready for a command
+  - bit 7: any of bits 4-6. Bits 4-7 are cleared by reading STATUS
+- r64: write: CMD. Starts a command, see below. Ignored while bit 2 of STATUS is 0
+- r65: CTRL1
+  - bit 0: 1= pen down, 0= pen up, i.e. nothing is drawn
+  - bit 1: 1= pen, 0= eraser
+  - bit 2: high speed write; can be set, but has no effect, the engine is always as fast as possible
+  - bit 3: cyclic screen: ignore the upper bits of X and Y, instead of not drawing outside of the window
+  - bit 4-6: enable the interrupts of bits 4-6 in STATUS
+- r66: CTRL2
+  - bit 1-0: line type: 00= continuous, 01= dotted, 10= dashed, 11= dotted-dashed
+  - bit 2: tilted characters
+  - bit 3: characters along the vertical axis
+- r67: CSIZE: character size, bit 7-4: X, bit 3-0: Y; 1-15, or 0 for 16
+- r69: DELTAX: length of a line in X direction
+- r71: DELTAY: length of a line in Y direction
+- r72/r73: X position, high (4 bits) / low
+- r74/r75: Y position, high (4 bits) / low. Y counts from the bottom of the drawing window
+- r76/r77: light pen position; always 0, as there is no light pen
+- r68, r70, r78, r79: reserved, read as 255
+
+Commands:
+
+| CMD | Function |
+|-----|----------|
+| $00 / $01 | select pen / eraser (CTRL1 bit 1) |
+| $02 / $03 | pen down / up (CTRL1 bit 0) |
+| $04 | clear screen |
+| $05 | X = Y = 0 |
+| $06 | X = Y = 0 and clear screen |
+| $07 | clear screen, CSIZE = $11, all other registers r64-r79 = 0 |
+| $08 / $09 | light pen sequence: ends at the end of the next frame, without a position |
+| $0A | 5 x 8 block, in the size of CSIZE |
+| $0B | 4 x 4 block, in the size of CSIZE |
+| $0C | fill the screen with pen or eraser |
+| $0D / $0E | X = 0 / Y = 0 |
+| $0F | read the byte at X/Y into r89 |
+| $10-$17 | line with DELTAX and DELTAY, see below |
+| $18-$1F | same, but uses the larger one of DELTAX and DELTAY for both |
+| $20-$7F | character (ASCII) |
+| $80-$FF | short line: bits 6-5: DELTAX, bits 4-3: DELTAY (0-3), bits 2-0: direction |
+
+The direction is in bits 2-0 of the line commands. Bit 1 is the sign of X, bit 2 the sign of Y (1= negative):
+
+| Bits 2-0 | Direction | | Bits 2-0 | Direction |
+|---|---|---|---|---|
+| 001 | right and up | | 000 | right, ignores DELTAY |
+| 011 | left and up | | 010 | up, ignores DELTAX |
+| 101 | right and down | | 100 | down, ignores DELTAX |
+| 111 | left and down | | 110 | left, ignores DELTAY |
+
+X and Y are at the last dot after a line, and at the start of the next character after a character.
+
+### Extended registers
+
+These registers do not exist in the original chip. The commands, including $07, do not change them.
+With the reset values, the engine works like an EF9365 with one bit per pixel.
+
+- r80: base address (bits 8-15) of the drawing window in the bank. This is the top left corner
+- r81: 64k bank of the video RAM
+  - bit 2-0: bank
+  - bit 3: upper half of the video RAM (Ultra-CPU 3.x only)
+  - when any other bit is set (bits 7-4, and bit 3 on the other boards), nothing is drawn
+  - note: the hires modes of the Viccy only display bank 0, i.e. $08xxxx in the CPU memory map. Only the display switch of the
+    [HSG card](#hsg-card) can show the other banks 1-7
+- r82: pixel size, bits 1-0: 0= 1 bit, 1= 2 bits, 2= 4 bits per pixel
+- r83: pen value, bits 3-0 (1 after reset); uses as many of the lower bits as a pixel has
+- r84: eraser value, bits 3-0 (0 after reset)
+- r85: mode
+  - bit 1-0: drawing window: 0= EF9365 (512 lines), 1= EF9366 (256 lines), 2= free size
+  - bit 4: 1= XOR the pen or eraser value with the memory, instead of replacing it. Clear and fill always replace
+- r86: bytes per line in memory, 0 means 256 (64 after reset)
+- r87/r88: height of the drawing window for free size, low / high (2 bits)
+- r89: read only: byte that was read by command $0F; 0 if X/Y is outside of the drawing window
+- r90-r95: reserved, write 0
+
+The drawing window has these sizes:
+
+| r85 bits 1-0 | Width in bytes | 1 bit/pixel | 2 bits/pixel | 4 bits/pixel | Lines |
+|---|---|---|---|---|---|
+| 0: EF9365 | 64 | 512 | 256 | 128 | 512 |
+| 1: EF9366 | 64 | 512 | 256 | 128 | 256 |
+| 2: free size | r86 | r86 * 8 | r86 * 4 | r86 * 2 | r87/r88 |
+
+With the EF9365 and EF9366 windows, r86 can be larger than 64, to draw into a part of a wider screen. The cyclic mode
+(CTRL1 bit 3) is only available with these windows.
+
+The leftmost pixel is in the highest bits of a byte, as in the hires modes of the Viccy. (The HSG board has it in bit 0.)
+
+Nothing is written beyond the end of the video RAM. A window can cross a bank boundary.
+
+The Viccy displays 1 bit per pixel in the hires modes, and 2 bits per pixel in the multicolour hires mode. There is no display mode
+for 4 bits per pixel yet.
+
+### Example
+
+512 x 512 pixels at the start of the video bank, at 50 Hz, with memory-mapped registers (r32 bit 6):
+
+    r32 = $52   hires, display enable, registers mapped, no PET compatibility
+    r8  = $83   80 columns, double vertical resolution
+    r5  = 64    64 * 8 = 512 pixels      (r1 without memory-mapped registers)
+    r6  = 64    64 * 8 = 512 lines
+    r9  = 7
+    r12 = 0     video memory at $0000
+    r13 = 0
+    r38 = 17    centered
+    r39 = 49
+    r26 = $f0   white on black
+
+    r63 = 255   drawing engine
+    r80 = 0     same address
+    r81 = 0
+    r64 = $07   clear screen; wait until r64 bit 2 is 1 after each command
+    r65 = $03   pen down
+    r69 = 200   DELTAX
+    r71 = 100   DELTAY
+    r64 = $11   line to 200/100
+
+Note that this overwrites the character set at $0000. At 60 Hz, only 480 of the 512 lines fit on the screen.
+
+### HSG card
+
+The "HSG" (High Speed Graphics) card for the CBM 8032 can be emulated, so that its ROM at $a000 and programs for it work. It is
+enabled with bit 0 of $e801 in [register bank $fc](README.md#hardware-extensions-bank-fc). Then the page $af00-$afff in bank 0
+contains the registers of the card, and not the RAM or ROM there:
+
+- $af00-$af0f: mode register, write only, 0 after reset
+  - bit 0: hardcopy mode on the card; no function here, the data byte can always be read
+  - bit 1: page to draw in (512x256 only)
+  - bit 2: 1= read-modify-write, i.e. XOR; same as r85 bit 4
+  - bit 3: display switch, 1= graphics, 0= normal display
+  - bit 4: page to display (512x256 only)
+- $af10-$af1f: bit 0: light pen contact, always 0
+- $af20-$af3f: read only: byte that was read by command $0F, as r89, but with the leftmost pixel in bit 0, and inverted, i.e. 0 is a set pixel
+- $af70-$af7f: the registers of the EF9365/EF9366, same as r64-r79 with r63 = 255
+- other addresses: read as 0
+
+This is how the ROM of the card (324381-01, rev. 1b) uses the registers. It differs from the memory map in the manual, which has bits 3, 4 and 5
+for read-modify-write, display switch and display page, and the data byte at $af30.
+
+With the 8296 memory map, the registers are hidden while RAM is mapped to $a000 with $fff0.
+
+Everything else is set up in the extended registers of the drawing engine, before the card is used:
+
+- r85 selects the version of the card: 0= EF9365 (version A), 1= EF9366 (version B, two pages)
+- r80/r81 define the memory for the bitmap, which is always 32k. The card has its own memory, so it is best to use a bank that is not
+  used otherwise, e.g. r81 = 1, i.e. $090000-$097fff in the CPU memory map. The second page of version B starts 16k behind the first one
+- r26 has the two colours of the display
+
+With the display switch, the Viccy shows this bitmap from the next frame on, centered on the screen. All other registers of the
+Viccy still have the values for the normal display, can be read and changed as usual, and are used again when the display is switched
+back. Only r26, r34 (border colour), the palette, the sprites, and the video mode (50/60 Hz, TV) are still in effect.
+
+At 60 Hz there are only 480 lines, so about 16 of the 512 lines are not visible at the top and at the bottom (or 8 of 256).
+
+The boot ROM does all this when the option "HSG CARD" is set.
+
+### Speed and memory use
+
+A pixel needs two memory accesses (read and write), a byte of a clear screen command one. If the memory is not used
+otherwise, a line of 256 pixels takes 38 us, and clearing 512 x 512 pixels 2.4 ms.
+
+The engine uses the video RAM when it is not needed by the display, another bus master, or the DAC. The CPU has a lower priority,
+but only waits when it accesses the video RAM itself. Then it gets the next free access after the current pixel. Programs in the
+fast RAM do not become slower.
+
+When the engine changes a pixel, the CPU cannot access the video RAM between the read and the write. So the CPU can
+write to the same byte at any time. A write of another bus master (Ultra-CPU 3.1) in between would get lost, though.
+
+### Design
+
+This describes the VHDL implementation. The engine is in `vhdl/EF936x.vhd`, its character ROM in `vhdl/EF936xFont.vhd`. It is
+instantiated in `vhdl/Top.vhd`, next to the DAC, and not in the Viccy. The Viccy only decodes the register window
+(r63 = 255), and passes on the interrupt. With the generic `HAS_GDP` set to '0' in a shell, the engine is left out.
+
+     CPU (phi2)                              qclk
+    +-----------+   +-----------+   +-----------+   +-----------+   +-----------+
+    | register  |-->| registers |-->| command   |-->| address   |-->| memory    |<--> video RAM
+    | access    |   | and status|   | execution |   | pipeline  |   | access    |     arbiter in Top.vhd
+    +-----------+   +-----------+   +-----------+   +-----------+   +-----------+
+       cpu_p        ext_p, status_p     gen_p           pipe_p          mem_p
+                                      ^
+                                      character ROM
+
+#### Registers and clocks
+
+The CPU accesses the registers with phi2, but the engine changes some of them too (e.g. X and Y). So all registers are in the
+clock domain of the main clock qclk (54 MHz). A CPU write is first stored with phi2, together with a flag that changes with
+each write. The engine takes the value over in the middle of the following RAM slot, 37 ns later. That is before the next
+CPU access can end, even at full speed.
+
+STATUS only changes in the middle of a RAM slot, so it is stable when the CPU reads it. After a write to CMD, already the next
+CPU cycle sees the engine as busy. Reading STATUS clears only those interrupt flags that the CPU has actually seen.
+An interrupt that occurs during the read is kept for the next one.
+
+The register number has five bits. With the upper bit 0, it selects the 16 registers of the original chip, with 1 the extended
+registers. The engine does not depend on r63 or on the register mapping of the Viccy. For the HSG card, a
+second address decoder selects the first 16 registers at the address of the card ($af70).
+
+#### Command execution
+
+A state machine executes the command and produces a sequence of dots, each with X, Y, and pen or eraser. Dots that are
+not set (pen up, gaps in dashed lines, empty pixels of a character) are not passed on, and do not need any memory access.
+
+- **Lines** use the Bresenham algorithm, as the original. The error value starts with half of the longer projection, which gives
+  the same dots as the example in the datasheet. All variants of the line commands are first converted to a pair of
+  projections. The pattern of dashed lines starts again with each line.
+- **Characters** come from a ROM with 5 x 8 pixels per character, in one block RAM. It contains the two blocks ($0A and $0B)
+  as well. The character is drawn column by column, from the bottom to the top. Each pixel is repeated as set in
+  CSIZE. Tilting adds the vertical position in the character to the horizontal one. For characters along the vertical axis, both are
+  exchanged. X and Y only change at the end of the character.
+- **Clear and fill** go through all bytes of the drawing window, and write whole bytes. X and Y are not used for that.
+
+#### Address calculation
+
+Y counts from the bottom, but the memory starts at the top of the picture. So the address of a dot is
+
+    base + (height - 1 - Y) * bytes per line + X * bits per pixel / 8
+
+This is calculated in four pipeline steps:
+
+1. byte in the line from X and the pixel size; remove the upper bits of X and Y in cyclic mode
+2. check for the drawing window and a valid bank; line from the top
+3. line * bytes per line, with a multiplier (DSP block) of the FPGA
+4. add bank, base address, and the byte in the line
+
+Dots outside of the drawing window, or beyond the end of the video RAM, are dropped here. So clipping does not need any memory
+access, and the end positions of lines and characters do not depend on it.
+
+#### Memory access
+
+A dot is a read-modify-write of one byte, in two RAM slots of 74 ns. The next address is calculated in the meantime, so the
+slots of consecutive dots can follow each other without a gap.
+
+    RAM slot    |      read       |      write      |   read, next dot
+    address     |     dot n       |      dot n      |    dot n + 1
+    data        |            byte |>modify> new byte|
+
+The byte is taken at the end of the read slot. The pixel is replaced, or XORed, in the first quarter of the write slot, before the
+write pulse starts in the middle of the slot.
+
+The arbiter in `Top.vhd` assigns each RAM slot at the end of the previous one, in this order:
+
+1. boot loader (only after reset)
+2. video, including sprites
+3. another bus master (Ultra-CPU 3.1)
+4. DAC
+5. drawing engine
+6. CPU
+
+The engine has to come before the CPU: a slot is assigned when the CPU has not put out its new address yet. At full speed the CPU
+therefore requests every slot, and the engine would never get one. A CPU cycle that does not use the video RAM just goes on
+during a slot of the engine. If it does need the video RAM, it waits, and then has priority over the engine for the next slot.
+The only exception is when the engine has read a byte: writing it back comes before the CPU.
+Otherwise the CPU could change the byte in between, and the engine would overwrite this with the old value.
+
+The slots of the engine use the same address and data registers as those of another bus master, so that they do not add delay to
+the critical paths at the RAM pins. See [TIMING.md](TIMING.md) for details.
+
+#### HSG card emulation
+
+`MapperPET.vhd` switches off the RAM for the page $afxx, as for the I/O page $e8xx, and `Top.vhd` contains the mode register, the second
+register select for the engine, and the read data. The page to draw in just inverts bit 14 of the base address.
+
+For the display switch, `VideoColorVGA.vhd` has fixed values for the geometry, the video mode and the bitmap address. They replace
+the ones from the registers (signals `e_*`) behind the register file. The switch takes place at the start of a frame (`ext_on`), so there
+is never a mix of both. `Top.vhd` adds the bank from r81 to the address of the bitmap fetches; sprites are still read from bank 0.
+
+#### Differences to the original chip
+
+- No video timing, and no light pen: a light pen sequence ends without a position.
+- Faster: up to 6.7 million dots per second, instead of 1.5 million. Clear screen does not wait for the start of a frame.
+- CTRL1 bit 2 (high speed write) has no effect. In the original it switches the display off while drawing.
+- Command $0F reads the byte into r89. In the original it only signals to external hardware that the memory is free.
+- A command that is written while another one is executed is ignored. The datasheet does not allow this.
+
+#### Tests
+
+`sim/ef936x` has a test of the engine against a reference model, and one of the whole design. See the
+[README](sim/ef936x/README.md) there.
 
 ## Colour Palette
 

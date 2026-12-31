@@ -104,6 +104,18 @@ CPUs are faster than the datasheet maximum.
 - Fast slew on the on-board CPU/SRAM nets (`VD`, `VA`, `FA`, `D`, `/RAMCS`,
   `/FRAMSEL`, `/RAMWE`, `PHI2`).
 
+## Drawing engine (EF936x.vhd)
+
+- All of the engine runs on the falling edge of qclk. Its registers are written at F2, two qclk after phi2 falls (F0),
+  from registers that are clocked by phi2. STATUS only changes at F2, 37 ns before phi2 can fall.
+  The tools do not check these paths between phi2 and qclk.
+- The video RAM slots use the path of the other bus master (`VRA_EXT`, `vx_addr`, `vx_data`), so the
+  muxes at the VA and VD pins have no additional inputs. The address changes with `VA_select_d`. The write data is
+  calculated at F1 from the data read at F0, and is on VD from the rising edge after F1 on, 9 ns before `/RAMWE` falls.
+- `gdp_vgrant` depends on `vreq_video` and the other requests, and goes to `VA_select` and to the
+  state machine of the engine, all within one qclk.
+- Set the generic `HAS_GDP` of a shell to '0' to build without the engine.
+
 ## Deferred: registered I/O (IOB registers)
 
 Analysed in December 2026, **not implemented**. To be revisited after these

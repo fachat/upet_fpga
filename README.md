@@ -87,8 +87,22 @@ started by Daniel Lehenbauer.
 Currently only these banks are supported:
 
 - $ff - legacy Micro-/Ulti-PET page, with registers as described here.
+- $fe - readable system identification, as per extension standard
 - $fd - memory window for other bus masters, only on the Ultra-CPU 3.1A.
   See [below](#other-bus-masters-on-the-csa-bus-ultra-cpu-31a)
+- $fc - hardware extensions, see [below](#hardware-extensions-bank-fc). Only in FPGA builds with the drawing engine (`HAS_GDP`)
+
+#### Hardware extensions (bank $fc)
+
+- $e801: enable additional hardware in the address space
+  - bit 0: HSG card: 1= $af00-$afff in bank 0 are the registers of the HSG card, see
+    [VIDEO.md](VIDEO.md#hsg-card). Any write to $e801 also resets the mode register of the card
+  - bit 1-7: unused, write 0
+- $e802-$e80f: unused, read as 0
+
+All bits are 0 after reset. They stay as they are when another register bank is selected.
+
+To detect it, write $fc to $e800 and read it back: other builds keep the previous register bank.
 
 #### Hardware detection (goal, not yet implemented)
 

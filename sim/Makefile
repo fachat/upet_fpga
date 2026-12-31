@@ -16,6 +16,8 @@ VHDL_SRC = \
 	$(ROOT)/vhdl/palette_bram.vhd \
 	$(ROOT)/vhdl/VideoColorVGA.vhd \
 	$(ROOT)/vhdl/DAC.vhd \
+	$(ROOT)/vhdl/EF936xFont.vhd \
+	$(ROOT)/vhdl/EF936x.vhd \
 	$(ROOT)/vhdl/SPI.vhd \
 	$(ROOT)/vhdl/Top.vhd \
 	$(ROOT)/vhdl/ShellUltra.vhd \

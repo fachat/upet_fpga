@@ -33,7 +33,8 @@ use ieee.numeric_std.all;
 
 entity Video is
 	Generic (
-		NUM_SPRITES: integer := 8
+		NUM_SPRITES: integer := 8;
+		HAS_GDP: std_logic := '0'	-- '1': r63 = 255 selects the EF936x drawing engine
 	);
     Port ( A : out  STD_LOGIC_VECTOR (15 downto 0);
 	   CPU_D: in std_logic_vector(7 downto 0);
@@ -67,7 +68,22 @@ entity Video is
 		
 	   dbg_out : out std_logic;
 	   
-	   reset : in std_logic
+	   reset : in std_logic;
+
+		-- EF936x drawing engine (see Top.vhd), as r64-r95 when r63 = 255
+		gdp_sel : out std_logic;
+		gdp_rs : out std_logic_vector(4 downto 0);
+		gdp_dout : in std_logic_vector(7 downto 0);
+		gdp_irq : in std_logic;
+		gdp_irq_clr : out std_logic;	-- write 1 to r36 bit 4
+		vblank : out std_logic;			-- above and below the display window
+
+		-- display the bitmap of the drawing engine instead of what is set in the
+		-- registers (HSG card, see Top.vhd)
+		ext_disp : in std_logic := '0';
+		ext_256 : in std_logic := '0';	-- 512x256 instead of 512x512
+		ext_base : in std_logic_vector(7 downto 0) := x"00";	-- start of the bitmap, A8-A15
+		ext_fetch : out std_logic		-- the current address is in this bitmap
 	   );
 		-- MAXSKEW/MAXDELAY removed: timing is now in the UCF (PERIOD/OFFSET)
 end Video;
@@ -288,6 +304,7 @@ architecture Behavioral of Video is
 	signal irq_sprite_border_trigger: std_logic;
 	signal irq_sprite_border: std_logic;
 	signal irq_sprite_border_en: std_logic;
+	signal irq_gdp_en: std_logic;
 
 	-- intermediate
 	signal h_zero: std_logic;
@@ -332,6 +349,20 @@ architecture Behavioral of Video is
 	signal is_shift80: std_logic;
 	
 	-- temporary
+	-- ext_disp, changes only between two frames
+	signal ext_on: std_logic;
+	-- register values, or the fixed ones for ext_on
+	signal e_slots_per_line: std_logic_vector(6 downto 0);
+	signal e_clines_per_screen: std_logic_vector(7 downto 0);
+	signal e_rows_per_char: std_logic_vector(3 downto 0);
+	signal e_hsync_pos: std_logic_vector(6 downto 0);
+	signal e_vsync_pos: std_logic_vector(7 downto 0);
+	signal e_v_shift: std_logic_vector(3 downto 0);
+	signal e_v_extborder: std_logic;
+	signal e_va_offset: std_logic_vector(7 downto 0);
+	signal e_vid_base: std_logic_vector(15 downto 0);
+	signal e_dispen: std_logic;
+
 	signal is_double_int: std_logic;
 	signal interlace_int: std_logic;
 
@@ -690,13 +721,29 @@ begin
 	-------------------------------------------
 	-- border calculations and display state
 
+	-- Fixed geometry for the bitmap of the drawing engine, centered. At 60 Hz there are only
+	-- 480 lines, so about 16 lines at the top and at the bottom are not visible.
+	-- The mode bits are in altmodes_p, 80 columns and interlace/double below
+	e_slots_per_line <= "1000000" when ext_on = '1' else slots_per_line;
+	e_clines_per_screen <= '0' & not(ext_256) & ext_256 & "00000" when ext_on = '1' else clines_per_screen;
+	e_rows_per_char <= "0111" when ext_on = '1' else rows_per_char;
+	e_hsync_pos <= "0010001" when ext_on = '1' else hsync_pos;
+	e_vsync_pos <= vsync_pos when ext_on = '0' else
+			x"1c" when mode_60hz = '1' else
+			x"31";
+	e_v_shift <= "0000" when ext_on = '1' else v_shift;
+	e_v_extborder <= v_extborder and not(ext_on);
+	e_va_offset <= x"00" when ext_on = '1' else va_offset;
+	e_vid_base <= ext_base & x"00" when ext_on = '1' else vid_base;
+	e_dispen <= dispen or ext_on;
+
 	h_border: HBorder
 	port map (
 			qclk,
 			dotclk,
 			h_zero,
-			hsync_pos,
-			slots_per_line,
+			e_hsync_pos,
+			e_slots_per_line,
 			mode_tv,
 			h_extborder,			
 			is_80,
@@ -718,14 +765,14 @@ begin
 			h_zero,
 			v_zero,
 			y_addr,
-			vsync_pos,
-			rows_per_char,
+			e_vsync_pos,
+			e_rows_per_char,
 			vis_rows_per_char,
-			clines_per_screen,
-			v_extborder,
+			e_clines_per_screen,
+			e_v_extborder,
 			is_double_int,
 			mode_tv,
-			v_shift,
+			e_v_shift,
 			alt_rc_cnt,
 			alt_do_set_rc,
 			y_border,
@@ -737,11 +784,11 @@ begin
 			reset
 	);
 	
-	alt_do_set_rc <= is_raster_match and alt_set_rc;
+	alt_do_set_rc <= is_raster_match and alt_set_rc and not(ext_on);
 	
 	h_sync <= h_sync_ext;
 	
-	is_80 <= mode_80col or is_80_in;
+	is_80 <= mode_80col or is_80_in or ext_on;
 	
 	v_sync <= v_sync_ext;
 	
@@ -773,7 +820,7 @@ begin
 		elsif (rising_edge(qclk) and dotclk(1 downto 0) = "11") then 
 			if (last_vis_slot_of_line = '1') then
 				if (last_line_of_screen = '1') then
-					vid_addr_hold <= vid_base;
+					vid_addr_hold <= e_vid_base;
 					attr_addr_hold <= attr_base;
 				else
 					if (new_line_attr = '1') then
@@ -786,13 +833,13 @@ begin
 					end if;
 					if (new_line_vaddr = '1') then
 						if (is_80 = '1' and interlace_int = '1' and mode_tv = '0') then
-							vid_addr_hold <= vid_addr + va_offset + 1;
+							vid_addr_hold <= vid_addr + e_va_offset + 1;
 						else
-							vid_addr_hold <= vid_addr + va_offset;
+							vid_addr_hold <= vid_addr + e_va_offset;
 						end if;
 					end if;
 					-- alternate values on raster match
-					if (is_raster_match = '1' and alt_match_vaddr = '1') then
+					if (is_raster_match = '1' and alt_match_vaddr = '1' and ext_on = '0') then
 						vid_addr_hold <= vid_base_alt;
 					end if;
 					if (is_raster_match = '1' and alt_match_attr = '1') then
@@ -882,7 +929,7 @@ begin
 		is_tv         => mode_tv,
 		is_shift40    => is_shift40,
 		is_shift80    => is_shift80,
-		vsync_pos0    => vsync_pos(0),
+		vsync_pos0    => e_vsync_pos(0),
 		sprite_on       => sprite_on,
 		sprite_outcol   => sprite_outcol,
 		sprite_onborder => sprite_onborder,
@@ -945,7 +992,7 @@ begin
 	attr_is_mc <= mode_attrib and mode_extended and (attr_buf(5) or mode_bitmap);
 	
 	char_buf_p: process(qclk, chr_fetch_int, attr_fetch_int, pxl_fetch_int, VRAM_D, qclk, 
-		mode_rev, sr_crsr, sr_blink, mode_attrib, mode_extended, mode_bitmap, attr_buf, attr_is_mc, 
+		mode_rev, sr_crsr, sr_blink, mode_attrib, mode_extended, mode_bitmap, attr_buf, attr_is_mc, ext_on,
 		cblink_active, uline_active)
 	begin
 
@@ -999,9 +1046,10 @@ begin
 			end if;
 		end if;
 		
-		sr_reverse_p <= mode_rev 
+		-- there is no character fetch in the bitmap, so sr_crsr keeps its last value
+		sr_reverse_p <= (mode_rev 
 								xor sr_crsr
-								xor sr_blink;
+								xor sr_blink) and not(ext_on);
 
 		if (falling_edge(qclk)) then
 			if (pxl_ce_01 = '1' and sr_fetch_int = '1') then
@@ -1033,6 +1081,7 @@ begin
 					is_outbit(0) <= sr_buf(7);
 				end if;
 				
+				if (ext_on = '0') then
 				case (bits_per_char) is
 				when "0000" =>
 					sr <= (others => '0');
@@ -1054,6 +1103,7 @@ begin
 					sr(0 downto 0) <= (others => '0');
 				when others =>
 				end case;
+				end if;
 				
 			--elsif (dotclk(0) = '0' and (is_80 = '1' or dotclk(1) = '1')) then
 			elsif (is_shift = '1') then
@@ -1236,7 +1286,7 @@ begin
 			
 			vid_out_blank <= '0';
 			
-			if (x_border = '1' or y_border = '1' or dispen = '0') then
+			if (x_border = '1' or y_border = '1' or e_dispen = '0') then
 				if (sprite_on = '1' and sprite_onborder = '1') then
 					-- sprite on top of border
 					vid_out_idx <= sprite_outcol;
@@ -1303,6 +1353,9 @@ begin
 							vid_addr(15 downto 13);
 							
 	A <= a_out;
+
+	-- in the bitmap mode there are only fetches for pixel data and sprites
+	ext_fetch <= ext_on and not(spr_vmem_fetch);
 	
 	-----------------------------------------------------------------------------
 	-- output sr control
@@ -1415,7 +1468,8 @@ begin
 	irq_out_int <= (irq_raster and irq_raster_en)
 				 or (irq_sprite_sprite and irq_sprite_sprite_en) 
 				 or (irq_sprite_raster and irq_sprite_raster_en) 
-				 or (irq_sprite_border and irq_sprite_border_en);
+				 or (irq_sprite_border and irq_sprite_border_en)
+				 or (gdp_irq and irq_gdp_en);
 	
 	irq_out <= irq_out_int;
 	
@@ -1428,8 +1482,16 @@ begin
 			mode_attrib <= '0';
 			mode_extended <= '0';
 			mode_bitmap <= '0';
+			ext_on <= '0';
 		 else
-			if (v_zero = '1' or mode_set_flag = '1') then
+			if (v_zero = '1') then
+				ext_on <= ext_disp;
+			end if;
+			if ((v_zero = '1' and ext_disp = '1') or (v_zero = '0' and ext_on = '1')) then
+				mode_attrib <= '0';
+				mode_extended <= '0';
+				mode_bitmap <= '1';
+			elsif (v_zero = '1' or mode_set_flag = '1') then
 				mode_attrib <= mode_attrib_reg;
 				mode_extended <= mode_extended_reg;
 				mode_bitmap <= mode_bitmap_reg;
@@ -1440,7 +1502,10 @@ begin
 					mode_bitmap <= mode_bitmap_alt;
 				end if;
 			end if;
-			if (v_zero = '1' or mode_set_hsync = '1') then
+			if ((v_zero = '1' and ext_disp = '1') or (v_zero = '0' and ext_on = '1')) then
+				h_shift <= (others => '0');
+				h_extborder <= '0';
+			elsif (v_zero = '1' or mode_set_hsync = '1') then
 				h_shift <= h_shift_reg;
 				h_extborder <= h_extborder_reg;
 			elsif (is_raster_match_d = '1') then
@@ -1553,8 +1618,8 @@ begin
 
 	dbg_out <= h_zero; --'0';
 
-	is_double_int <= mode_double or mode_tv;
-	interlace_int <= mode_interlace or mode_tv;
+	is_double_int <= mode_tv or (mode_double and not(ext_on)) or (ext_on and not(ext_256));
+	interlace_int <= mode_interlace or mode_tv or ext_on;
 
 	crtc_rs_int(1 downto 0) <= crtc_rs(1 downto 0);
 	crtc_rs_int(6 downto 2) <= crtc_rs(6 downto 2) when mode_regmap_int = '1' 
@@ -1581,6 +1646,16 @@ begin
 			end if;
 		end if;
 	end process;
+
+	-- r64-r95 with r63 = 255: EF936x drawing engine
+	gdp_sel <= '1' when HAS_GDP = '1' and crtc_sel = '1' and crtc_is_data = '1'
+							and regsel(7 downto 5) = "010" and reg_window_select = x"ff"
+				else '0';
+	gdp_rs <= regsel(4 downto 0);
+	gdp_irq_clr <= '1' when HAS_GDP = '1' and crtc_sel = '1' and crtc_is_data = '1' and crtc_rwb = '0'
+							and regsel = x"24" and CPU_D(4) = '1'
+				else '0';
+	vblank <= y_border;
 
 	crtc_is_data <= '1' when crtc_rs_int(1 downto 0) = "01" 
 								or crtc_rs_int(1 downto 0) = "11"
@@ -1672,6 +1747,7 @@ begin
 			irq_sprite_sprite_en <= '0';
 			irq_sprite_border_en <= '0';
 			irq_sprite_raster_en <= '0';
+			irq_gdp_en <= '0';
 			pal_sel <= '0';
 			reg_window_select <= x"00";
 		elsif (falling_edge(phi2)) then
@@ -1826,6 +1902,7 @@ begin
 				irq_sprite_raster_en <= CPU_D(1);
 				irq_sprite_sprite_en <= CPU_D(2);
 				irq_sprite_border_en <= CPU_D(3);
+				irq_gdp_en <= CPU_D(4) and HAS_GDP;
 			when x"24" =>	-- R36 (was: R43 / 2b)
 				-- IRQ status
 			when x"25" => 	-- R37
@@ -1860,7 +1937,8 @@ begin
 				null;
 			when x"3f" =>	-- R63: register window selector for R64-R95
 				if (CPU_D = x"00" or CPU_D = x"04" or CPU_D = x"06"
-						or (SPRITE_COUNT = 16 and CPU_D = x"05")) then
+						or (SPRITE_COUNT = 16 and CPU_D = x"05")
+						or (HAS_GDP = '1' and CPU_D = x"ff")) then
 					reg_window_select <= CPU_D;
 				end if;
 			--
@@ -1873,7 +1951,21 @@ begin
 		end if;
 	end process;
 
-	readreg: process(crtc_rwb, crtc_sel, crtc_rs_int, crtc_is_data, crtc_reg, regsel, reset) 
+	readreg: process(reset, y_addr_latch, crtc_sel, crtc_rwb, crtc_rs_int, crtc_reg, crtc_is_data,
+			regsel, mode_pet, is_80, slots_per_line, mode_regmap_int, clines_per_screen, mode_double,
+			mode_interlace, mode_out, mode_tv, mode_60hz, mode_80col, rows_per_char, crsr_start_scan,
+			crsr_mode, crsr_end_scan, mode_altreg, vid_base_alt, vid_base, crsr_address, attr_base_alt,
+			attr_base, bits_per_char, vis_rows_per_char, v_shift, v_extborder, cblink_mode, mode_rev,
+			h_shift_alt, h_extborder_alt, h_shift_reg, h_extborder_reg, col_fg, col_bg0, va_offset,
+			crom_base, uline_scan, y_addr, mode_attrib, mode_bitmap, mode_extended, dispen, pal_sel,
+			ext_on, mode_attrib_reg, mode_bitmap_reg, mode_extended_reg,
+			col_bg1, col_bg2, col_border, irq_raster_en, irq_sprite_raster_en, irq_sprite_sprite_en,
+			irq_sprite_border_en, irq_gdp_en, irq_raster, irq_sprite_raster, irq_sprite_sprite,
+			irq_sprite_border, gdp_irq, irq_out_int, h_sync_int, v_sync_int, hsync_pos, vsync_pos,
+			mode_bitmap_alt, mode_attrib_alt, mode_extended_alt, alt_match_palette, alt_match_modes,
+			alt_match_attr, alt_match_vaddr, alt_rc_cnt, alt_match_hsync, alt_set_rc, spr_dout,
+			collision_accum_sprite_border, collision_accum_sprite_sprite, collision_accum_sprite_raster,
+			reg_window_select, pbr_doA, gdp_dout)
 	begin
 		if (reset = '1') then
 			vd_out <= (others => '0');
@@ -2003,6 +2095,11 @@ begin
 						vd_out(0) <= mode_attrib;
 						vd_out(1) <= mode_bitmap;
 						vd_out(2) <= mode_extended;
+						if (ext_on = '1') then
+							vd_out(0) <= mode_attrib_reg;
+							vd_out(1) <= mode_bitmap_reg;
+							vd_out(2) <= mode_extended_reg;
+						end if;
 						vd_out(4) <= dispen;
 						vd_out(5) <= pal_sel;
 						vd_out(6) <= mode_regmap_int;
@@ -2017,11 +2114,13 @@ begin
 						vd_out(1) <= irq_sprite_raster_en;
 						vd_out(2) <= irq_sprite_sprite_en;
 						vd_out(3) <= irq_sprite_border_en;
+						vd_out(4) <= irq_gdp_en;
 					when x"24" =>	-- R36 (was R43)
 						vd_out(0) <= irq_raster;
 						vd_out(1) <= irq_sprite_raster;
 						vd_out(2) <= irq_sprite_sprite;
 						vd_out(3) <= irq_sprite_border;
+						vd_out(4) <= gdp_irq;
 						vd_out(7) <= irq_out_int;
 					when x"25" => 	-- R37
 						vd_out(6) <= not(h_sync_int);
@@ -2058,6 +2157,8 @@ begin
 					when others =>
 						if (regsel >= x"40" and regsel <= x"5f" and reg_window_select = x"00") then
 							vd_out <= pbr_doA;
+						elsif (HAS_GDP = '1' and regsel >= x"40" and regsel <= x"5f" and reg_window_select = x"ff") then
+							vd_out <= gdp_dout;
 						else
 							vd_out <= spr_dout;
 						end if;

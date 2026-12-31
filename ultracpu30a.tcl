@@ -235,6 +235,8 @@ proc add_source_files {} {
    xfile add "pinouts/pinoutUCPU30a.ucf"
    xfile add "vhdl/ClockVGA13M.vhd"
    xfile add "vhdl/DAC.vhd"
+   xfile add "vhdl/EF936x.vhd"
+   xfile add "vhdl/EF936xFont.vhd"
    xfile add "vhdl/HdmiConverter.vhd"
    xfile add "vhdl/HdmiPhy_s6.vhd"
    xfile add "vhdl/TmdsEncoder.vhd"

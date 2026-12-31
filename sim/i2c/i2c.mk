@@ -18,7 +18,7 @@ TB        := tb_i2c
 
 SRC = $(V)/ClockVGA13M.vhd $(V)/MapperPET.vhd $(V)/palette_bram.vhd $(V)/SPI.vhd \
       $(V)/Sprite.vhd $(V)/SpriteEngine.vhd $(V)/VideoHBorder.vhd $(V)/VideoVBorder.vhd \
-      $(V)/VideoVGACanvas54m.vhd $(V)/VideoColorVGA.vhd $(V)/DAC.vhd $(V)/Top.vhd \
+      $(V)/VideoVGACanvas54m.vhd $(V)/VideoColorVGA.vhd $(V)/DAC.vhd $(V)/EF936xFont.vhd $(V)/EF936x.vhd $(V)/Top.vhd \
       $(V)/TmdsEncoder.vhd $(V)/HdmiPhy_generic.vhd $(V)/HdmiConverter.vhd \
       $(ROOT)/cbmio/petio/pca9665_master.vhd $(V)/tca9548a.vhd \
       $(V)/$(SHELL_VHD) tb_i2c.vhd

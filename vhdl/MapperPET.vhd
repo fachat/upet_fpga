@@ -58,6 +58,10 @@ entity Mapper is
 		
 	   vramsel: out std_logic;
 	   framsel: out std_logic;
+
+	   -- HSG card: I/O window at $AFxx, instead of RAM/ROM
+	   hsg_on: in std_logic := '0';
+	   hsgsel: out std_logic;
 	   
 	   boot: in std_logic;
 	   lowbank: in std_logic_vector(7 downto 0);
@@ -128,6 +132,8 @@ architecture Behavioral of Mapper is
 	signal isblockB: std_logic;
 	signal isblockC: std_logic;
 	signal petio: std_logic;
+	signal hsgio: std_logic;	-- $AFxx with hsg_on
+	signal anyio: std_logic;	-- petio or hsgio
 	signal wprot: std_logic;
 	signal screen8: std_logic;
 	signal screen9: std_logic;
@@ -233,6 +239,10 @@ begin
 	
 	petio <= '1' when A(15 downto 8) = x"E8"
 		else '0';
+
+	hsgio <= '1' when hsg_on = '1' and A(15 downto 8) = x"AF"
+		else '0';
+	anyio <= petio or hsgio;
 	
 	-- the following are used to determine write protect
 	-- of ROM area in the upper half of bank 0 and if page9/A maps are to be used
@@ -467,7 +477,7 @@ begin
 			or (hi32k = '1' and hi32k_ext = '1' and hi32k_ok = '1')) else '0';
 
 	hi32k_ok <= '0' when (screenon = '1' and screen = '1') or iowin_int = '1' or buswin = '1'
-			or wprot = '1' or do_page9_map = '1' or petio = '1' else '1';
+			or wprot = '1' or do_page9_map = '1' or anyio = '1' else '1';
 
 	--boota19 <= '1'; --bank(3) xor boot;
 	-- boot swaps fast RAM and video RAM for the first 1M only; the extended
@@ -518,7 +528,7 @@ begin
 					or iowin_int = '1' or buswin = '1' or wprot = '1' 
 					or do_page9_map ='1' else	-- not in screen window
 			'1' when c8296ram = '1' else	-- upper half mapped (except peek through)
-			'0' when petio = '1' else	-- not in I/O space
+			'0' when anyio = '1' else	-- not in I/O space
 			'1' when hi32k = '0' or hibank(7 downto 4) = "0000" else	-- fast RAM page (incl. 8K screen writes to $9xxx)
 			hi32k_fram and hi32k_ok;	-- extended fast RAM; not for video RAM or unused pages
 			
@@ -528,6 +538,9 @@ begin
 			'1' when petio ='1' else 
 			'0';
 			
+	-- as iosel, but only with the normal memory map
+	hsgsel <= avalid and low64k and hsgio and not(cfg_mp(7));
+
 	iowin_int2 <= '0' when avalid = '0' 
 			else iowin_int;
 	

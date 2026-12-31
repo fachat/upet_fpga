@@ -34,6 +34,7 @@ use ieee.numeric_std.all;
 entity ShellUltraHdmi is
 	Generic (
 		NUM_SPRITES:  integer := 8;
+		HAS_GDP:      std_logic := '1';
 		BOARD_NAME:   string  := "UPet";
 		-- hardware information in register bank 0, see README.md
 		HWID_L:       std_logic_vector(7 downto 0) := x"12";	-- Ultra-CPU, XC6SLX25
@@ -160,6 +161,7 @@ architecture Behavioral of ShellUltraHdmi is
 	component Top is
 		Generic (
 			NUM_SPRITES:  integer := 8;
+			HAS_GDP:      std_logic := '1';
 			BOARD_NAME:   string  := "UPet";
 			HWID_L:       std_logic_vector(7 downto 0) := x"80";
 			HWID_H:       std_logic_vector(7 downto 0) := x"81";
@@ -358,6 +360,7 @@ begin
     top_c: Top
 	generic map (
 		NUM_SPRITES  => NUM_SPRITES,
+		HAS_GDP      => HAS_GDP,
 		BOARD_NAME   => BOARD_NAME,
 		HWID_L       => HWID_L,
 		HWID_H       => HWID_H,

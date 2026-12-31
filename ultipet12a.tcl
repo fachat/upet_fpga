@@ -38,6 +38,16 @@
 set myProject "ultipet12a"
 set myScript "ultipet12a.tcl"
 
+# Board identification: overrides the generics of the top level entity, and ends
+# up in the register banks $00 and $fe/$fd, see "Hardware detection" in README.md.
+# Hex values are written as h12. The same values are in ultipet12a.xise, for builds
+# from the Project Navigator.
+#   HWID_H/L       hardware ID ($af, board family / FPGA generation: 1 = XC6SLX9, 2 = XC6SLX25)
+#   HW_VERSION     board version, major / minor as high / low nibble
+#   BOARD_REV      board revision letter (ASCII), only in the readable string
+#   BOARD_OPT      build variant letter (ASCII, h48 = H = HDMI), h00 = none
+set boardGenerics "HWID_H=hAF HWID_L=h21 HW_VERSION=h12 BOARD_REV=h41 BOARD_OPT=h00"
+
 # 
 # Main (top-level) routines
 # 
@@ -62,6 +72,7 @@ proc run_process {} {
    }
 
    set_process_props
+   set_build_stamp
    #
    # Remove the comment characters (#'s) to enable the following commands 
    # process run "Synthesize"
@@ -72,6 +83,7 @@ proc run_process {} {
    set task "Implement Design"
    if { ! [run_task $task] } {
       puts "$myScript: $task run failed, check run output for details."
+      clear_build_stamp
       project close
       return
    }
@@ -79,11 +91,13 @@ proc run_process {} {
    set task "Generate Programming File"
    if { ! [run_task $task] } {
       puts "$myScript: $task run failed, check run output for details."
+      clear_build_stamp
       project close
       return
    }
 
    puts "Run completed (successfully)."
+   clear_build_stamp
    project close
 
 }
@@ -145,6 +159,31 @@ proc run_task { task } {
       return false
    }
    return true
+}
+
+# 
+# set_build_stamp / clear_build_stamp
+# 
+# Pass the date and time (local time) of this build to the design, in addition to
+# the board identification. The stamp is taken out again after the build, so that
+# it is not left in the project file, where later builds from the Project
+# Navigator would report it. As the generics change, each run is a full build.
+# 
+proc set_build_stamp {} {
+
+   global myScript
+   global boardGenerics
+
+   set stamp [ clock format [ clock seconds ] -format "BUILD_DATE=h%Y%m%d BUILD_TIME=h%H%M" ]
+   puts "$myScript: $boardGenerics $stamp"
+   project set "Generics, Parameters" "$boardGenerics $stamp" -process "Synthesize - XST"
+}
+
+proc clear_build_stamp {} {
+
+   global boardGenerics
+
+   project set "Generics, Parameters" $boardGenerics -process "Synthesize - XST"
 }
 
 # 
@@ -287,6 +326,7 @@ proc create_libraries {} {
 proc set_process_props {} {
 
    global myScript
+   global boardGenerics
 
    if { ! [ open_project ] } {
       return false
@@ -439,7 +479,7 @@ proc set_process_props {} {
    project set "Equivalent Register Removal" "true" -process "Synthesize - XST"
    project set "FSM Style" "LUT" -process "Synthesize - XST"
    project set "Generate RTL Schematic" "Yes" -process "Synthesize - XST"
-   project set "Generics, Parameters" "" -process "Synthesize - XST"
+   project set "Generics, Parameters" $boardGenerics -process "Synthesize - XST"
    project set "Hierarchy Separator" "/" -process "Synthesize - XST"
    project set "HDL INI File" "" -process "Synthesize - XST"
    project set "LUT Combining" "Auto" -process "Synthesize - XST"

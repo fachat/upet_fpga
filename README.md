@@ -87,10 +87,12 @@ started by Daniel Lehenbauer.
 Currently only these banks are supported:
 
 - $ff - legacy Micro-/Ulti-PET page, with registers as described here.
-- $fe - readable system identification, as per extension standard
-- $fd - memory window for other bus masters, only on the Ultra-CPU 3.1A.
-  See [below](#other-bus-masters-on-the-csa-bus-ultra-cpu-31a)
+- $00 - hardware detection, as per extension standard, see [below](#hardware-detection)
+- $fe, $fd - readable system identification, as per extension standard, see [below](#hardware-detection)
 - $fc - hardware extensions, see [below](#hardware-extensions-bank-fc). Only in FPGA builds with the drawing engine (`HAS_GDP`)
+- $fb - memory window for other bus masters, only on the Ultra-CPU 3.1A.
+  See [below](#other-bus-masters-on-the-csa-bus-ultra-cpu-31a)
+- $e8 - open bus, selected after reset
 
 #### Hardware extensions (bank $fc)
 
@@ -104,9 +106,9 @@ All bits are 0 after reset. They stay as they are when another register bank is 
 
 To detect it, write $fc to $e800 and read it back: other builds keep the previous register bank.
 
-#### Hardware detection (goal, not yet implemented)
+#### Hardware detection
 
-The goal is to implement the discovery and identification scheme of the standard:
+This is the discovery and identification scheme of the standard:
 
 - Bank $e8: open bus. Reads from $e800-$e80f return $e8, writes to $e801-$e80f are ignored. 
   Selected on power-on reset, so the extensions are invisible until software selects another bank.
@@ -123,16 +125,16 @@ Bank $00 registers:
 | $e801 | FORMAT | always $e2 |
 | $e802 | HWID_L | hardware ID low byte: board family and FPGA generation (see below) |
 | $e803 | HWID_H | hardware ID high byte: fixed $af |
-| $e804 | HW_MAJOR | board version, major/minor as high/low nibble, e.g. $14 for 1.4, $30 for 3.0 |
-| $e805 | HW_MINOR | feature level (see below) |
+| $e804 | HW_MAJOR | board version, major/minor as high/low nibble, e.g. $14 for 1.4, $31 for 3.1 |
+| $e805 | HW_MINOR | feature version (see below) |
 | $e806-$e80e | CAP | capability bits for standard banks (none defined yet) |
-| $e80f | STR_BANK | first private bank with a printable ID string, or $00 |
+| $e80f | STR_BANK | first private bank with a printable ID string: $fe |
 
 HWID_L high nibble (board family):
 
 - $0x: Micro-PET
 - $1x: Ultra-CPU
-- $2x: Ulti-PET. Where Ulti-PET and Ultra-CPU use the same FPGA setup (e.g. ShellUltra), it is $2x also on the Ultra-CPU.
+- $2x: Ulti-PET
 
 HWID_L low nibble (hardware generation):
 
@@ -140,15 +142,39 @@ HWID_L low nibble (hardware generation):
 - 1: Spartan6 XC6SLX9, like most boards
 - 2: Spartan6 XC6SLX25, like the Ultra-CPU 3
 
-HW_MINOR (feature level):
+HW_MINOR (feature version):
 
-- $00: b/w video (CPLD level)
-- $01: colour and VGA video output
-- $02: HDMI video output
-- $03: HDMI and additional RAM (Ultra-CPU 3.0, additional RAM not yet utilized)
+- $00: no HSG
+- $01: has HSG, i.e. the drawing engine and the HSG card (register bank $fc). This follows the generic `HAS_GDP` of the build
 
-Examples: Ulti-PET 1.3a = HWID $af21, HW_MAJOR $13, HW_MINOR $01; Ultra-CPU 3.0a = HWID $af12, HW_MAJOR $30, HW_MINOR $03;
-Ultra-CPU 3.1a = HWID $af12, HW_MAJOR $31, HW_MINOR $03.
+A board that is modified such that it needs a different FPGA build gets a new minor board
+version (low nibble of HW_MAJOR). The revision letter is therefore not in the registers, only in the readable string.
+
+| Project | HWID | HW_MAJOR | HW_MINOR | Readable string (without build date) |
+|---|---|---|---|---|
+| micropet30b | $af01 | $30 | $01 | MICROPET 3.0B |
+| micropet31a | $af01 | $31 | $01 | MICROPET 3.1A |
+| ultracpu14a | $af11 | $14 | $01 | ULTRACPU 1.4A |
+| ultracpu20a | $af11 | $20 | $01 | ULTRACPU 2.0A |
+| ultracpu21a | $af11 | $21 | $01 | ULTRACPU 2.1A |
+| ultracpu30a | $af12 | $30 | $01 | ULTRACPU 3.0A |
+| ultracpu31a | $af12 | $31 | $01 | ULTRACPU 3.1A |
+| ultipet12a | $af21 | $12 | $01 | ULTIPET 1.2A |
+| ultipet13a | $af21 | $13 | $01 | ULTIPET 1.3A |
+| ultipet13ahdmi | $af21 | $13 | $01 | ULTIPET 1.3AH (H = HDMI build) |
+
+Banks $fe and $fd: readable string, e.g. `ULTRACPU 3.1A 20261231-1150`, with the date and (local) time of the build.
+The string has up to 28 characters, and ends with a $00 byte if it is shorter.
+It only uses characters that are the same in ASCII and PETSCII.
+
+| Address | Contents |
+|---|---|
+| $e801-$e80e | 14 characters of the string |
+| $e80f | bank with the next part of the string ($fd in bank $fe), or $00 (in bank $fd) |
+
+The values are generics of the top level (shell) entity. They are set for each board as `boardGenerics` in
+the .tcl script, and as "Generics, Parameters" (synthesis properties) in the .xise file. When changing them, change both.
+The .tcl script adds the build date and time. A build from the Project Navigator has no build date in the string.
 
 
 ### $e801 (59393) Memory Map Control
@@ -343,7 +369,7 @@ Timing diagrams, and how it works in detail: [docs/external-bus-master.adoc](doc
 A board on the CS/A bus can take over the bus by pulling /BE low. The Ultra-CPU then switches off all its
 bus drivers except the clocks: PHI2, 2PHI2 and 8PHI2 always come from the Ultra-CPU and keep running.
 The other bus master can access the fast RAM and the video RAM of the Ultra-CPU through a window, and the registers in the
-FPGA. Both are switched on in register bank $fd, see below.
+FPGA. Both are switched on in register bank $fb, see below.
 
 - The CPU goes on running from its own memory. An access to the bus (e.g. PIAs, VIA, disk) waits for as
   long as /BE is low. The registers in the FPGA, including I2C, can still be used.
@@ -376,9 +402,9 @@ RDY of the CS/A bus goes to the FPGA only, and not to the CPU:
 RDY of the 65816 is a separate pin of the FPGA. It is only an input with a pull-up, as the CPU pulls it low
 during the WAI instruction.
 
-### Memory window (register bank $fd)
+### Memory window (register bank $fb)
 
-Write $fd to $e800 to get these registers. They select which bus addresses go to the memory of the Ultra-CPU,
+Write $fb to $e800 to get these registers. They select which bus addresses go to the memory of the Ultra-CPU,
 and where in the memory. The memory map of the CPU does not matter for this. After a reset, the window is off.
 
 | Address | Name | Contents |
@@ -696,6 +722,9 @@ The information on the setup, [build file](Build.md) is largely outdated and onl
 At this time, for each PCB (micropet, ultracpu, and ultipet), and sometimes different versions of a PCB, there is a WebISE .xise project file.
 This file can be opened by the WebISE tool and is completely setup for the respective PCB, you just need to generate the programming file.
 You can program the programming file to a connected PCB using the Xilinx programmer, if you want to quickly test some changes.
+Alternatively, `xtclsh <project>.tcl run_process` does the build from the command line, and "rebuild.sh" does it for all boards
+that have changed since their last build (`rebuild.sh -f` for all boards). Only these builds have the build date in the
+[board identification](#hardware-detection).
 The "mkbins.sh" shell script then converts the output to a bin file that can be programmed into the Flash PROM used to boot the FPGA.
 
 ## Theory of Operation

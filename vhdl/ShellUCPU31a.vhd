@@ -7,7 +7,7 @@
 --
 -- The board gets off the bus when a bus board pulls /BBE low, and another bus
 -- master can then access the fast RAM and the video RAM as set in register bank
--- $fd. The I/O devices in the FPGA cannot be accessed from the bus yet.
+-- $fb. The I/O devices in the FPGA cannot be accessed from the bus yet.
 --
 -- The entity name is the same as for the other HDMI boards; the project files
 -- contain only one of the shells.
@@ -30,12 +30,16 @@ entity ShellUltraHdmi is
 	Generic (
 		NUM_SPRITES:  integer := 8;
 		HAS_GDP:      std_logic := '1';
-		BOARD_NAME:   string  := "UPet";
-		-- hardware information in register bank 0, see README.md
-		HWID_L:       std_logic_vector(7 downto 0) := x"12";	-- Ultra-CPU, XC6SLX25
+		-- board identification, see "Hardware detection" in README.md. Set by the
+		-- ISE project ("Generics, Parameters"), the defaults are only a fallback
+		HWID_L:       std_logic_vector(7 downto 0) := x"12";
 		HWID_H:       std_logic_vector(7 downto 0) := x"af";
-		HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"31";	-- 3.1
-		HW_REV_MINOR: std_logic_vector(7 downto 0) := x"03"	-- HDMI and additional RAM
+		HW_VERSION:   std_logic_vector(7 downto 0) := x"31";
+		BOARD_REV:    std_logic_vector(7 downto 0) := x"41";
+		BOARD_OPT:    std_logic_vector(7 downto 0) := x"00";
+		-- set by the .tcl build scripts (BCD), 0 = not known
+		BUILD_DATE:   std_logic_vector(31 downto 0) := x"00000000";
+		BUILD_TIME:   std_logic_vector(15 downto 0) := x"0000"
 	);
     Port ( 
 	-- clock
@@ -176,11 +180,13 @@ architecture Behavioral of ShellUltraHdmi is
 		Generic (
 			NUM_SPRITES:  integer := 8;
 			HAS_GDP:      std_logic := '1';
-			BOARD_NAME:   string  := "UPet";
-			HWID_L:       std_logic_vector(7 downto 0) := x"80";
-			HWID_H:       std_logic_vector(7 downto 0) := x"81";
-			HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"01";
-			HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02";
+			HWID_L:       std_logic_vector(7 downto 0);
+			HWID_H:       std_logic_vector(7 downto 0);
+			HW_VERSION:   std_logic_vector(7 downto 0);
+			BOARD_REV:    std_logic_vector(7 downto 0);
+			BOARD_OPT:    std_logic_vector(7 downto 0);
+			BUILD_DATE:   std_logic_vector(31 downto 0);
+			BUILD_TIME:   std_logic_vector(15 downto 0);
 			HAS_EXT_RAM:  std_logic := '0';
 			HAS_I2C:      std_logic := '0';
 			HAS_EXT_BUS:  std_logic := '0'
@@ -412,11 +418,13 @@ begin
 	generic map (
 		NUM_SPRITES  => NUM_SPRITES,
 		HAS_GDP      => HAS_GDP,
-		BOARD_NAME   => BOARD_NAME,
 		HWID_L       => HWID_L,
 		HWID_H       => HWID_H,
-		HW_REV_MAJOR => HW_REV_MAJOR,
-		HW_REV_MINOR => HW_REV_MINOR,
+		HW_VERSION   => HW_VERSION,
+		BOARD_REV    => BOARD_REV,
+		BOARD_OPT    => BOARD_OPT,
+		BUILD_DATE   => BUILD_DATE,
+		BUILD_TIME   => BUILD_TIME,
 		HAS_EXT_RAM  => '1',
 		HAS_I2C      => '1',
 		HAS_EXT_BUS  => '1'

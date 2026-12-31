@@ -34,11 +34,14 @@ use ieee.numeric_std.all;
 entity Top is
 	Generic (
 		NUM_SPRITES:  integer := 8;
-		BOARD_NAME:   string  := "UPet";
-		HWID_L:       std_logic_vector(7 downto 0) := x"80";
-		HWID_H:       std_logic_vector(7 downto 0) := x"81";
-		HW_REV_MAJOR: std_logic_vector(7 downto 0) := x"01";
-		HW_REV_MINOR: std_logic_vector(7 downto 0) := x"02";
+		-- board identification, see "Hardware detection" in README.md
+		HWID_L:       std_logic_vector(7 downto 0) := x"f0";	-- board family / FPGA generation
+		HWID_H:       std_logic_vector(7 downto 0) := x"af";
+		HW_VERSION:   std_logic_vector(7 downto 0) := x"00";	-- board version, major / minor nibble, 0-9 each
+		BOARD_REV:    std_logic_vector(7 downto 0) := x"00";	-- revision letter (ASCII) or 0
+		BOARD_OPT:    std_logic_vector(7 downto 0) := x"00";	-- build variant letter (ASCII) or 0
+		BUILD_DATE:   std_logic_vector(31 downto 0) := x"00000000";	-- BCD yyyymmdd, 0 = not known
+		BUILD_TIME:   std_logic_vector(15 downto 0) := x"0000";	-- BCD hhmm
 		HAS_CPU_NBE:  std_logic:= '1';
 		-- '1': 16-bit RAM chips with byte selects (Ultra-CPU 3.0a); CPU banks
 		-- $20-$27 = fast RAM upper byte, $28-$2F = video RAM upper byte
@@ -51,7 +54,7 @@ entity Top is
 		-- from their direction (Ultra-CPU 3.1a), and gives the bus to another bus
 		-- master when /BE is pulled low on the bus; CPU accesses to the bus then
 		-- wait. The other bus master can access the memory of this board as set
-		-- in register bank $fd. RDY of the bus goes to the FPGA only (rdy, rdyout),
+		-- in register bank $fb. RDY of the bus goes to the FPGA only (rdy, rdyout),
 		-- which stops the CPU with phi2 high. '0': only the address and data drivers are switched off, and CPU
 		-- accesses to the bus are not held back
 		HAS_EXT_BUS:  std_logic:= '0';
@@ -415,7 +418,7 @@ architecture Behavioral of Top is
 	signal vx_addr: std_logic_vector(19 downto 0);	-- for the current slot
 	signal vx_data: std_logic_vector(7 downto 0);
 	signal vx_wr: std_logic;
-	-- register bank $fd
+	-- register bank $fb
 	signal ext_size: std_logic_vector(7 downto 0);
 	signal ext_start: std_logic_vector(7 downto 0);
 	signal ext_base: std_logic_vector(7 downto 0);
@@ -784,23 +787,90 @@ architecture Behavioral of Top is
 		end if;
 	end function To_Std_Logic;
 
-	-- Board-name byte lookup table (up to 15 chars, NUL-padded)
-	type T_BOARD_BYTES is array(0 to 14) of std_logic_vector(7 downto 0);
+	-- Readable identification: "<model> <version> <build date>-<build time>",
+	-- e.g. "ULTRACPU 3.1A 20261231-1150". At most 28 characters, padded with 0.
+	-- Only upper case letters, as these are the same in ASCII and PETSCII.
+	-- The text is made from the same generics as the registers of bank $00.
+	type T_ID_TEXT is array(0 to 27) of std_logic_vector(7 downto 0);
 
-	function str_to_bytes(s: string; len: integer) return T_BOARD_BYTES is
-		variable result: T_BOARD_BYTES;
+	function id_text return T_ID_TEXT is
+		variable t: T_ID_TEXT;
+		variable model: string(1 to 8);
+		variable n: integer range 0 to 28;
 	begin
-		for i in 0 to len-1 loop
-			if i+1 <= s'length then
-				result(i) := std_logic_vector(to_unsigned(character'pos(s(i+1)), 8));
-			else
-				result(i) := (others => '0');
+		for i in 0 to 27 loop
+			t(i) := x"00";
+		end loop;
+
+		case HWID_L(7 downto 4) is
+		when x"0" => model := "MICROPET";
+		when x"1" => model := "ULTRACPU";
+		when x"2" => model := "ULTIPET ";
+		when others => model := "UNKNOWN ";
+		end case;
+		n := 0;
+		for i in 1 to 8 loop
+			if model(i) /= ' ' then
+				t(n) := std_logic_vector(to_unsigned(character'pos(model(i)), 8));
+				n := n + 1;
 			end if;
 		end loop;
-		return result;
-	end function str_to_bytes;
 
-	constant BOARD_BYTES: T_BOARD_BYTES := str_to_bytes(BOARD_NAME, 15);
+		t(n) := x"20";
+		t(n+1) := x"3" & HW_VERSION(7 downto 4);
+		t(n+2) := x"2e";
+		t(n+3) := x"3" & HW_VERSION(3 downto 0);
+		n := n + 4;
+		if BOARD_REV /= x"00" then
+			t(n) := BOARD_REV;
+			n := n + 1;
+		end if;
+		if BOARD_OPT /= x"00" then
+			t(n) := BOARD_OPT;
+			n := n + 1;
+		end if;
+
+		if BUILD_DATE /= x"00000000" then
+			t(n) := x"20";
+			for i in 0 to 7 loop
+				t(n+1+i) := x"3" & BUILD_DATE(31-4*i downto 28-4*i);
+			end loop;
+			t(n+9) := x"2d";
+			for i in 0 to 3 loop
+				t(n+10+i) := x"3" & BUILD_TIME(15-4*i downto 12-4*i);
+			end loop;
+		end if;
+		return t;
+	end function id_text;
+
+	-- The two register banks with the text: $e800 = bank number, $e801-$e80e =
+	-- 14 characters, $e80f = next bank with text or 0. First bank $fe, second $fd
+	type T_ID_ROM is array(0 to 31) of std_logic_vector(7 downto 0);
+
+	function id_rom_init return T_ID_ROM is
+		variable t: T_ID_TEXT;
+		variable r: T_ID_ROM;
+	begin
+		t := id_text;
+		for i in 0 to 13 loop
+			r(1+i) := t(i);
+			r(17+i) := t(14+i);
+		end loop;
+		r(0) := x"fe";
+		r(15) := x"fd";
+		r(16) := x"fd";
+		r(31) := x"00";
+		return r;
+	end function id_rom_init;
+
+	constant ID_ROM: T_ID_ROM := id_rom_init;
+
+	signal id_a: std_logic_vector(4 downto 0);
+	signal id_q: std_logic_vector(7 downto 0);
+	-- Keep the ROM apart from the logic behind it, so that the build date only
+	-- changes the contents of its LUTs. Otherwise each build would be optimized
+	-- and placed differently, with a different timing result.
+	attribute KEEP of id_q: signal is "true";
 
 begin
 		
@@ -1279,7 +1349,7 @@ begin
 	-- memory access by another bus master (HAS_EXT_BUS)
 	--
 	-- When /MEMSEL is low in a bus cycle of the other bus master, and a memory is
-	-- selected in register bank $fd ($e805), the CPU is stopped with phi2 high,
+	-- selected in register bank $fb ($e805), the CPU is stopped with phi2 high,
 	-- and switched off the A and D lines. Then the bus address is taken over
 	-- from A(11:0) and FA(19:12):
 	-- - not in the address window: the CPU goes on after three RAM slots.
@@ -2039,14 +2109,14 @@ begin
 			ext_ctl <= (others => '0');
 		elsif (falling_edge(phi2_reg) and sel0='1' and rwb_in='0') then
 			if (ca_in(3 downto 0) = x"0") then
-				-- register bank select: only $e8, $00, $fe, $ff are valid values,
-				-- $fd on boards with HAS_EXT_BUS, and $fc with HAS_GDP (see hsg_p)
-				if (D = x"e8" or D = x"00" or D = x"fe" or D = x"ff"
-						or (D = x"fd" and HAS_EXT_BUS = '1')
+				-- register bank select: only $e8, $00, $fd, $fe, $ff are valid values,
+				-- $fb on boards with HAS_EXT_BUS, and $fc with HAS_GDP (see hsg_p)
+				if (D = x"e8" or D = x"00" or D = x"fd" or D = x"fe" or D = x"ff"
+						or (D = x"fb" and HAS_EXT_BUS = '1')
 						or (D = x"fc" and HAS_GDP = '1')) then
 					reg_bank_sel <= D;
 				end if;
-			elsif (reg_bank_sel = x"fd" and HAS_EXT_BUS = '1') then
+			elsif (reg_bank_sel = x"fb" and HAS_EXT_BUS = '1') then
 				-- memory window for other bus masters
 				case (ca_in(3 downto 0)) is
 				when x"1" =>
@@ -2120,14 +2190,16 @@ begin
 		end if;
 	end process;
 
+	id_a <= reg_bank_sel(0) & ca_in(3 downto 0);		-- 0 = bank $fe, 1 = bank $fd
+	id_q <= ID_ROM(to_integer(unsigned(id_a)));
+
 	Ctrl_Rd: process(sel0, phi2_reg, rwb_in, reset, ca_in, D, reg_bank_sel,
 		vis_80_in, screenb0, isnocolmap, vis_enable, lockb0, boot, is8296, 
 		wp_rom9, wp_roma, wp_romb, wp_rompet, lowbank, hibank, mode,
 		bus_window_9, bus_window_c, bus_win_9_is_io, bus_win_c_is_io,
 		vidblock, page9_map, hdmi_on, vsize, hpd_s, --, pageA_map
-		ext_size, ext_start, ext_base, ext_ctl, hsg_en
+		ext_size, ext_start, ext_base, ext_ctl, hsg_en, id_q
 	)
-		variable name_idx: integer range 0 to 14;
 	begin
 
 		s0_d <= (others => '0');
@@ -2187,18 +2259,13 @@ begin
 			elsif (reg_bank_sel = x"e8") then
 				-- Bank $e8: return $e8 for the whole $e800-$e80f range
 				s0_d <= x"e8";
-			elsif (reg_bank_sel = x"fe") then
-				-- Bank $fe: $e800 = $fe; $e801-$e80f = BOARD_NAME (NUL-padded)
-				if (ca_in(3 downto 0) = x"0") then
-					s0_d <= x"fe";
-				else
-					name_idx := to_integer(unsigned(ca_in(3 downto 0))) - 1;
-					s0_d <= BOARD_BYTES(name_idx);
-				end if;
-			elsif (reg_bank_sel = x"fd" and HAS_EXT_BUS = '1') then
-				-- Bank $fd: memory window for other bus masters
+			elsif (reg_bank_sel = x"fe" or reg_bank_sel = x"fd") then
+				-- Banks $fe and $fd: readable identification
+				s0_d <= id_q;
+			elsif (reg_bank_sel = x"fb" and HAS_EXT_BUS = '1') then
+				-- Bank $fb: memory window for other bus masters
 				case (ca_in(3 downto 0)) is
-				when x"0" => s0_d <= x"fd";         -- register bank select
+				when x"0" => s0_d <= x"fb";         -- register bank select
 				when x"1" => s0_d <= ext_size;      -- compared bits of A12-A19
 				when x"2" => s0_d <= ext_start;     -- bus address A12-A19
 				when x"3" => s0_d <= ext_base;      -- internal address A12-A19
@@ -2219,9 +2286,9 @@ begin
 				when x"1" => s0_d <= x"e2";         -- format byte
 				when x"2" => s0_d <= HWID_L;        -- hardware identifier low
 				when x"3" => s0_d <= HWID_H;        -- hardware identifier high
-				when x"4" => s0_d <= HW_REV_MAJOR;  -- hardware revision major
-				when x"5" => s0_d <= HW_REV_MINOR;  -- hardware revision minor
-				when x"f" => s0_d <= x"fe";         -- printable ID string identifier
+				when x"4" => s0_d <= HW_VERSION;    -- board version, major / minor nibble
+				when x"5" => s0_d(0) <= HAS_GDP;    -- feature version: 1 = has HSG
+				when x"f" => s0_d <= x"fe";         -- first bank with the readable identification
 				when others => s0_d <= (others => '0');
 				end case;
 			end if;

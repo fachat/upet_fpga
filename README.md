@@ -135,6 +135,7 @@ HWID_L high nibble (board family):
 - $0x: Micro-PET
 - $1x: Ultra-CPU
 - $2x: Ulti-PET
+- $3x: the xupet emulator (not used by an FPGA build)
 
 HWID_L low nibble (hardware generation):
 

@@ -10,7 +10,7 @@ on the bus has to do.
 
 Status: December 2026, VHDL simulation only. It has not been tested on a board yet.
 
-The registers are described in the link:../README.md[README.md] of the FPGA, in "Memory window (register bank $fd)".
+The registers are described in the link:../README.md[README.md] of the FPGA, in "Memory window (register bank $fb)".
 
 == Overview
 

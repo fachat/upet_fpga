@@ -46,7 +46,13 @@ set myScript "ultracpu31a.tcl"
 #   HW_VERSION     board version, major / minor as high / low nibble
 #   BOARD_REV      board revision letter (ASCII), only in the readable string
 #   BOARD_OPT      build variant letter (ASCII, h48 = H = HDMI), h00 = none
-set boardGenerics "HWID_H=hAF HWID_L=h12 HW_VERSION=h31 BOARD_REV=h41 BOARD_OPT=h00"
+#   AUDIO_DAC      audio DAC chip: 0 = MCP4802 (8 bit), 1 = MCP4822 (12 bit), see DAC.md
+#   AUDIO_DROOP    treble lift for the DAC's sample and hold, /256 (0 = off,
+#                  21 = no RC filter after the DAC, 33 = 1k / 4.7 nF)
+#   AUDIO_SOFT     1 = ramp the DAC output up after configuration (no click)
+#   AUDIO_INTERP   1 = linear interpolation of the DMA sound samples
+#   USERPORT_VIA   1 = shadow copy of the user port VIA: HAL from its port A, PET beeper (CB2) into the mixer
+set boardGenerics "HWID_H=hAF HWID_L=h12 HW_VERSION=h31 BOARD_REV=h41 BOARD_OPT=h00 AUDIO_DAC=0 AUDIO_DROOP=21 AUDIO_SOFT=1 AUDIO_INTERP=1 USERPORT_VIA=1"
 
 # 
 # Main (top-level) routines
@@ -271,9 +277,17 @@ proc add_source_files {} {
    puts "$myScript: Adding sources to project..."
 
    xfile add "cbmio/petio/pca9665_master.vhd"
+   xfile add "vhdl/AudioBeep.vhd"
+   xfile add "cbmio/petio/via6522_tmr_a.vhd"
+   xfile add "cbmio/petio/via6522_tmr_b.vhd"
+   xfile add "cbmio/petio/via6522_ser.vhd"
+   xfile add "cbmio/petio/via6522.vhd"
    xfile add "pinouts/pinoutUCPU31a.ucf"
    xfile add "vhdl/ClockVGA13M.vhd"
-   xfile add "vhdl/DAC.vhd"
+   xfile add "vhdl/AudioDma.vhd"
+   xfile add "vhdl/AudioMixer.vhd"
+   xfile add "vhdl/AudioOutMCP48.vhd"
+   xfile add "vhdl/HalPcg.vhd"
    xfile add "vhdl/EF936x.vhd"
    xfile add "vhdl/EF936xFont.vhd"
    xfile add "vhdl/HdmiConverter.vhd"

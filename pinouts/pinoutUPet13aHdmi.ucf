@@ -204,12 +204,12 @@ TIMESPEC "TS_memclk" = PERIOD "memclk_grp" 74.07 ns HIGH 50%;
 NET "phi2_OBUF" TNM_NET = "phi2_grp";
 TIMESPEC "TS_phi2" = PERIOD "phi2_grp" 74.07 ns HIGH 50%;
 
-# DAC: spi_done/dma_last are re-sampled on rising phi2 (DAC.vhd, sync_p).
+# DAC: done/dma_last are re-sampled on rising phi2 (AudioDma.vhd, sync_p).
 # They only change on the qclk edge where phi2 falls, 37 ns before rising
 # phi2 in normal operation; on CS/A bus cycles phi2 is not phase-locked, and
 # these two registers are the synchronizer. Not a timed path.
-INST "top_c/dac_comp/spi_done_s"	TNM = "dac_sync";
-INST "top_c/dac_comp/dma_last_s"	TNM = "dac_sync";
+INST "top_c/snd_dma/done_s"	TNM = "dac_sync";
+INST "top_c/snd_dma/dma_last_s"	TNM = "dac_sync";
 # Source is FFS, not qclk_grp: a TNM that reaches a PLL/DCM (HDMI builds) gets
 # derived PERIOD constraints for the PLL outputs only if nothing but its own
 # PERIOD references it; FROM "qclk_grp" here blocked that (ngdbuild warning

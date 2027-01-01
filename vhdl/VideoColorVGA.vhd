@@ -34,7 +34,9 @@ use ieee.numeric_std.all;
 entity Video is
 	Generic (
 		NUM_SPRITES: integer := 8;
-		HAS_GDP: std_logic := '0'	-- '1': r63 = 255 selects the EF936x drawing engine
+		HAS_GDP: std_logic := '0';	-- '1': r63 = 255 selects the EF936x drawing engine
+		-- 8k block of the character data with hal_on (the HAL PCG-6500 copy)
+		HAL_BLOCK: std_logic_vector(2 downto 0) := "001"
 	);
     Port ( A : out  STD_LOGIC_VECTOR (15 downto 0);
 	   CPU_D: in std_logic_vector(7 downto 0);
@@ -50,6 +52,7 @@ entity Video is
 	   is_enable: in std_logic;
 		is_80_in: in std_logic;
 	   is_graph : in std_logic;	-- graphic mode (from PET I/O)
+	   hal_on : in std_logic;	-- '1': character data from HAL_BLOCK instead of r28
 	   
 	   crtc_sel : in std_logic;
 	   crtc_rs : in std_logic_vector(6 downto 0);
@@ -1349,6 +1352,7 @@ begin
 	a_out(15 downto 13) <= 
 							spr_vmem_addr(15 downto 13)		when spr_vmem_fetch = '1' else
 							attr_addr(15 downto 13)			when attr_fetch_int = '1' else
+							HAL_BLOCK						when crom_fetch_int = '1' and hal_on = '1' else
 							crom_base(7 downto 5) 			when crom_fetch_int = '1' else
 							vid_addr(15 downto 13);
 							

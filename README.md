@@ -92,6 +92,7 @@ Currently only these banks are supported:
 - $fc - hardware extensions, see [below](#hardware-extensions-bank-fc). Only in FPGA builds with the drawing engine (`HAS_GDP`)
 - $fb - memory window for other bus masters, only on the Ultra-CPU 3.1A.
   See [below](#other-bus-masters-on-the-csa-bus-ultra-cpu-31a)
+- $fa - audio mixer: volume of the sound sources, see [DAC.md](DAC.md#mixer-register-bank-fa)
 - $e8 - open bus, selected after reset
 
 #### Hardware extensions (bank $fc)
@@ -99,7 +100,9 @@ Currently only these banks are supported:
 - $e801: enable additional hardware in the address space
   - bit 0: HSG card: 1= $af00-$afff in bank 0 are the registers of the HSG card, see
     [VIDEO.md](VIDEO.md#hsg-card). Any write to $e801 also resets the mode register of the card
-  - bit 1-7: unused, write 0
+  - bit 1: HAL PCG-6500: 1= emulation of the programmable character generator on, see
+    [VIDEO.md](VIDEO.md#hal-pcg-6500)
+  - bit 2-7: unused, write 0
 - $e802-$e80f: unused, read as 0
 
 All bits are 0 after reset. They stay as they are when another register bank is selected.
@@ -701,7 +704,12 @@ The code contains three modules:
 - MapperPET.vhd: memory mapping
 - Top.vhd: glue logic and timing
 - Spi.vhd: SPI module
-- DAC.vhd: DAC module
+- AudioDma.vhd: DMA sound ($e830-$e83f), see [DAC.md](DAC.md)
+- AudioMixer.vhd: audio mixer, 48 kHz sample clock, mixer registers (bank $fa)
+- AudioOutMCP48.vhd: output stage for the MCP4802 / MCP4822 audio DAC
+- HalPcg.vhd: HAL PCG-6500 programmable character generator, see [VIDEO.md](VIDEO.md#hal-pcg-6500)
+- AudioBeep.vhd: PET beeper (VIA CB2) as a sound source for the mixer, see [DAC.md](DAC.md#pet-beeper); only used for the Ultra-CPU 3.0A and 3.1A
+- cbmio/petio/via6522*.vhd: VIA model, from the cbmio repository; the shadow copy of the user port VIA (`USERPORT_VIA`), only used for the Ultra-CPU 3.0A and 3.1A
 - cbmio/petio/pca9665_master.vhd: I2C module, from the cbmio repository (get it with "make clone"; only used for the Ultra-CPU 3.0A and 3.1A)
 - tca9548a.vhd: I2C switch, only used for the Ultra-CPU 3.0A and 3.1A
 - ShellUltra.vhd: outermost module for the Ultra-CPU and Ulti-PET

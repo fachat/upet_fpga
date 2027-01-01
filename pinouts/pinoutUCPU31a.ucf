@@ -272,12 +272,19 @@ NET "phi2_OBUF" TNM_NET = "phi2_grp";
 NET "top_c/*phi2_ext*" TNM_NET = "phi2_grp";
 TIMESPEC "TS_phi2" = PERIOD "phi2_grp" 74.07 ns HIGH 50%;
 
-# DAC: spi_done/dma_last are re-sampled on rising phi2 (DAC.vhd, sync_p).
+# Shadow VIA (USERPORT_VIA=1, Top.vhd uvia_g): clocked with the bus phi2
+# (uvia_phi2: a flip-flop copy one qclk later, on a BUFG), 1 MHz. No PERIOD: every path inside it has half a
+# microsecond, and its inputs (/IOSEL as on the bus, CPU address and data)
+# are stable for far longer around the phi2 edges than any routing delay, as
+# for the real VIA on the PET board. Its outputs (port A, CB2) are sampled
+# with qclk behind synchronizers (HalPcg.vhd ext_g, AudioBeep.vhd).
+
+# DAC: done/dma_last are re-sampled on rising phi2 (AudioDma.vhd, sync_p).
 # They only change on the qclk edge where phi2 falls, 37 ns before rising
 # phi2 in normal operation; on CS/A bus cycles phi2 is not phase-locked, and
 # these two registers are the synchronizer. Not a timed path.
-INST "top_c/dac_comp/spi_done_s"	TNM = "dac_sync";
-INST "top_c/dac_comp/dma_last_s"	TNM = "dac_sync";
+INST "top_c/snd_dma/done_s"	TNM = "dac_sync";
+INST "top_c/snd_dma/dma_last_s"	TNM = "dac_sync";
 # Source is FFS, not qclk_grp: a TNM that reaches a PLL/DCM (HDMI builds) gets
 # derived PERIOD constraints for the PLL outputs only if nothing but its own
 # PERIOD references it; FROM "qclk_grp" here blocked that (ngdbuild warning

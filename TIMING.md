@@ -58,6 +58,7 @@ CPUs are faster than the datasheet maximum.
   constraints added; ineffective MAXSKEW/MAXDELAY/BUFG constraints removed.
 - DAC: `spi_done`/`dma_last` raced the phi2 falling edge; now re-sampled on
   rising phi2 (`DAC.vhd`, `sync_p`), with a TIG on the synchronizer inputs.
+  (`DAC.vhd` is now `AudioDma.vhd`, instance `snd_dma`, signal `done`.)
 - CS/A bus clock: `cphi2` was gated combinationally with `is_bus`, which is
   decoded from the CPU pins; decode glitches reached the bus clock and made the
   VIA timers miscount (burn-in T1/T2/bogus tests). Now registered in the clock

@@ -46,7 +46,8 @@ set myScript "micropet30b.tcl"
 #   HW_VERSION     board version, major / minor as high / low nibble
 #   BOARD_REV      board revision letter (ASCII), only in the readable string
 #   BOARD_OPT      build variant letter (ASCII, h48 = H = HDMI), h00 = none
-set boardGenerics "HWID_H=hAF HWID_L=h01 HW_VERSION=h30 BOARD_REV=h42 BOARD_OPT=h00"
+#   AUDIO_DAC      audio DAC chip: 0 = MCP4802 (8 bit), 1 = MCP4822 (12 bit), see DAC.md
+set boardGenerics "HWID_H=hAF HWID_L=h01 HW_VERSION=h30 BOARD_REV=h42 BOARD_OPT=h00 AUDIO_DAC=0"
 
 # 
 # Main (top-level) routines
@@ -272,7 +273,10 @@ proc add_source_files {} {
 
    xfile add "pinoutMPet30b.ucf"
    xfile add "vhdl/ClockVGA13M.vhd"
-   xfile add "vhdl/DAC.vhd"
+   xfile add "vhdl/AudioDma.vhd"
+   xfile add "vhdl/AudioMixer.vhd"
+   xfile add "vhdl/AudioOutMCP48.vhd"
+   xfile add "vhdl/HalPcg.vhd"
    xfile add "vhdl/EF936x.vhd"
    xfile add "vhdl/EF936xFont.vhd"
    xfile add "vhdl/MapperPET.vhd"

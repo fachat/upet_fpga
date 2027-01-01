@@ -60,7 +60,25 @@ entity Top is
 		HAS_EXT_BUS:  std_logic:= '0';
 		-- '1': EF9365 / EF9366 compatible drawing engine in the registers of the
 		-- Viccy (r63 = 255), see EF936x.vhd. '0' saves about 800 LUTs
-		HAS_GDP:      std_logic:= '1'
+		HAS_GDP:      std_logic:= '1';
+		-- audio output stage (DAC chip), see DAC.md:
+		-- 0 = MCP4802 (8 bit, dithered), 1 = MCP4822 (12 bit, dithered)
+		-- (2 = reserved for an I2S DAC like the PCM5102A on the same pins)
+		AUDIO_DAC:    integer := 0;
+		-- MCP48x2 only: treble lift for the DAC's sample and hold, / 256
+		-- (0 = off, 21 = no RC filter after the DAC, 33 = 1k / 4.7 nF), and
+		-- 1 = ramp the output up slowly after configuration (no click). Both
+		-- need logic that the LX9 boards do not have room for
+		AUDIO_DROOP:  integer := 0;
+		AUDIO_SOFT:   integer := 0;
+		-- 1 = linear interpolation of the DMA sound samples (3 multipliers)
+		AUDIO_INTERP: integer := 0;
+		-- user port VIA ($e840, on the PET board on the CS/A bus):
+		-- 0 = watch the CPU writes to port A (for the HAL PCG-6500 emulation);
+		-- 1 = a shadow copy of the VIA (cbmio/petio/via6522.vhd) follows all
+		--     its accesses: port A for the HAL emulation, and CB2 (the PET
+		--     beeper, shift register sound) into the audio mixer
+		USERPORT_VIA: integer := 0
 	);
     Port ( 
 	-- clock
@@ -333,6 +351,20 @@ architecture Behavioral of Top is
 	
 	-- bus
 	signal niosel_int: std_logic;
+	signal niosel_q: std_logic;		-- /IOSEL as on the bus
+	-- user port VIA (USERPORT_VIA = 1)
+	signal uvia_sel: std_logic;
+	signal uvia_wen: std_logic;
+	signal uvia_ren: std_logic;
+	signal uvia_pa_o: std_logic_vector(7 downto 0);
+	signal uvia_pa_t: std_logic_vector(7 downto 0);
+	signal uvia_pa: std_logic_vector(7 downto 0);
+	signal uvia_cb1_o: std_logic;
+	signal uvia_cb1_t: std_logic;
+	signal uvia_cb1: std_logic;
+	signal uvia_cb2_o: std_logic;
+	signal uvia_cb2_t: std_logic;
+	signal uvia_cb2: std_logic;
 	signal nmemsel_int: std_logic;
 	signal chold: std_logic;
 	signal csetup: std_logic;
@@ -452,6 +484,20 @@ architecture Behavioral of Top is
 
 	-- HSG card emulation at $AFxx (HAS_GDP)
 	signal hsg_en: std_logic;	-- $e801 bit 0 in register bank $fc
+
+	-- HAL PCG-6500 (HalPcg.vhd), switched on with $e801 bit 1 in register bank $fc.
+	-- The character set copy is in this 8k block of the video RAM (VA 18-13);
+	-- with the card on, the video controller takes the character data from there.
+	-- Block 1 = $082000-$083fff for the CPU, directly behind the character set
+	-- after boot (block 0). The boot ROM copies the character set there.
+	constant HAL_BASE: std_logic_vector(18 downto 13) := "000001";
+	signal hal_en: std_logic;
+	signal hal_via_wr: std_logic;	-- CPU write to the VIA, $e840-$e84f
+	signal hal_req: std_logic;
+	signal hal_vgrant: std_logic;	-- the next video RAM slot is for the HAL
+	signal hal_slot: std_logic;		-- the current slot is a write of the HAL
+	signal hal_addr: std_logic_vector(19 downto 0);
+	signal hal_data: std_logic_vector(7 downto 0);
 	signal m_hsgsel: std_logic;
 	signal hsg_sel: std_logic;
 	signal hsg_dout: std_logic_vector(7 downto 0);
@@ -481,7 +527,17 @@ architecture Behavioral of Top is
 	signal dac_dma_addr: std_logic_vector(19 downto 0);
 	signal dac_dout: std_logic_vector(7 downto 0);
 	signal dac_irq: std_logic;
-	signal nldac_int: std_logic;
+	-- audio: sources (16 bit signed), mixer output, see DAC.md
+	signal snd_dma_l: std_logic_vector(15 downto 0);
+	signal snd_dma_r: std_logic_vector(15 downto 0);
+	signal snd_beep: std_logic_vector(15 downto 0);
+	signal snd_sid_l: std_logic_vector(15 downto 0);
+	signal snd_sid_r: std_logic_vector(15 downto 0);
+	signal mix_l: std_logic_vector(15 downto 0);
+	signal mix_r: std_logic_vector(15 downto 0);
+	signal mix_stb: std_logic;
+	signal mix_sel: std_logic;
+	signal mix_dout: std_logic_vector(7 downto 0);
 	
 	-- I2C master (HAS_I2C)
 	signal i2c_sel: std_logic;	-- CPU accesses the built-in I2C registers $e80c-$e80f
@@ -501,6 +557,11 @@ architecture Behavioral of Top is
 	signal i2c_clk: std_logic := '0';
 	attribute buffer_type: string;
 	attribute buffer_type of i2c_clk: signal is "BUFG";
+	-- the bus phi2 for the shadow VIA: its own flip-flop, one qclk later, on a
+	-- global clock buffer (a BUFG on cphi2 itself would also drive the pad,
+	-- which a global buffer cannot)
+	signal uvia_phi2: std_logic;
+	attribute buffer_type of uvia_phi2: signal is "BUFG";
 	-- between I2C master and I2C switch
 	signal i2c_m_scl: std_logic;		-- line state seen by the master
 	signal i2c_m_sda: std_logic;
@@ -603,7 +664,8 @@ architecture Behavioral of Top is
 	component Video is
 	  Generic (
 	  	NUM_SPRITES: integer := 8;
-	  	HAS_GDP: std_logic := '0'
+	  	HAS_GDP: std_logic := '0';
+	  	HAL_BLOCK: std_logic_vector(2 downto 0) := "001"
 	  );
 	  Port ( 
 	   A : out  STD_LOGIC_VECTOR (15 downto 0);
@@ -621,6 +683,7 @@ architecture Behavioral of Top is
 	   is_enable: in std_logic;	-- is display enabled
 		is_80_in: in std_logic;
 	   is_graph : in std_logic;	-- from PET I/O
+	   hal_on : in std_logic;	-- character data from the HAL copy
 	   
 	   crtc_sel : in std_logic;	-- select line for CRTC
 	   crtc_rs  : in std_logic_vector(6 downto 0);	-- register select
@@ -691,7 +754,77 @@ architecture Behavioral of Top is
 	  );
 	end component;
 
-   component DAC is
+   component HalPcg is
+	Generic (
+		BASE: std_logic_vector(18 downto 13) := "000001";
+		EXT_PA: boolean := false
+	);
+	Port (
+		phi2: in std_logic;
+		en: in std_logic;
+		via_wr: in std_logic;
+		regsel: in std_logic_vector(3 downto 0);
+		din: in std_logic_vector(7 downto 0);
+		pa_in: in std_logic_vector(7 downto 0);
+		qclk: in std_logic;
+		slot_ce: in std_logic;
+		grant: in std_logic;
+		req: out std_logic;
+		wr: out std_logic;
+		addr: out std_logic_vector(19 downto 0);
+		data: out std_logic_vector(7 downto 0);
+		reset: in std_logic
+	);
+   end component;
+
+   component via6522 is
+	port (
+		phi2        : in  std_logic;
+		reset       : in  std_logic;
+		addr        : in  std_logic_vector(3 downto 0);
+		wen         : in  std_logic;
+		ren         : in  std_logic;
+		data_in     : in  std_logic_vector(7 downto 0);
+		data_out    : out std_logic_vector(7 downto 0);
+		port_a_o    : out std_logic_vector(7 downto 0);
+		port_a_t    : out std_logic_vector(7 downto 0);
+		port_a_i    : in  std_logic_vector(7 downto 0);
+		port_b_o    : out std_logic_vector(7 downto 0);
+		port_b_t    : out std_logic_vector(7 downto 0);
+		port_b_i    : in  std_logic_vector(7 downto 0);
+		ca1_i       : in  std_logic;
+		ca2_o       : out std_logic;
+		ca2_i       : in  std_logic;
+		ca2_t       : out std_logic;
+		cb1_o       : out std_logic;
+		cb1_i       : in  std_logic;
+		cb1_t       : out std_logic;
+		cb2_o       : out std_logic;
+		cb2_i       : in  std_logic;
+		cb2_t       : out std_logic;
+		irq         : out std_logic
+	);
+   end component;
+
+   component AudioBeep is
+	Generic (
+		PERIOD: integer := 1125;
+		AMPL: integer := 16384
+	);
+	Port (
+		qclk: in std_logic;
+		cb2: in std_logic;
+		tick: in std_logic;
+		beep: out std_logic_vector(15 downto 0);
+		reset: in std_logic
+	);
+   end component;
+
+   component AudioDma is
+	Generic (
+		FS_HZ:  integer := 48000;
+		INTERP: boolean := false
+	);
 	Port (
 		phi2: in std_logic;
 		sel: in std_logic;
@@ -700,7 +833,7 @@ architecture Behavioral of Top is
 		din: in std_logic_vector(7 downto 0);
 		dout: out std_logic_vector(7 downto 0);
 		irq: out std_logic;
-		
+
 		qclk: in std_logic;
 		dotclk: in std_logic_vector(1 downto 0);
 		vdin: in std_logic_vector(7 downto 0);
@@ -708,6 +841,61 @@ architecture Behavioral of Top is
 		dma_req: out std_logic;
 		dma_ack: in std_logic;		-- on falling edge data is taken
 		dma_addr: out std_logic_vector(19 downto 0);
+
+		tick: in std_logic;
+
+		snd_l: out std_logic_vector(15 downto 0);
+		snd_r: out std_logic_vector(15 downto 0);
+
+		reset: in std_logic
+	);
+   end component;
+
+   component AudioMixer is
+	Generic (
+		CLK_HZ:   integer := 54000000;
+		FS_HZ:    integer := 48000;
+		OUT_TYPE: integer := 0
+	);
+	Port (
+		phi2: in std_logic;
+		sel: in std_logic;
+		rwb: in std_logic;
+		regsel: in std_logic_vector(3 downto 0);
+		din: in std_logic_vector(7 downto 0);
+		dout: out std_logic_vector(7 downto 0);
+
+		qclk: in std_logic;
+
+		dma_l: in std_logic_vector(15 downto 0);
+		dma_r: in std_logic_vector(15 downto 0);
+		beep: in std_logic_vector(15 downto 0);
+		sid_l: in std_logic_vector(15 downto 0);
+		sid_r: in std_logic_vector(15 downto 0);
+
+		out_l: out std_logic_vector(15 downto 0);
+		out_r: out std_logic_vector(15 downto 0);
+		out_stb: out std_logic;
+
+		reset: in std_logic
+	);
+   end component;
+
+   component AudioOutMCP48 is
+	Generic (
+		BITS:    integer := 8;
+		DITHER:  boolean := true;
+		SCK_DIV: integer := 8;
+		DROOP:   integer := 0;
+		SOFT_START: boolean := false;
+		RAMP_LOG2:  integer := 15
+	);
+	Port (
+		qclk: in std_logic;
+
+		in_l: in std_logic_vector(15 downto 0);
+		in_r: in std_logic_vector(15 downto 0);
+		in_stb: in std_logic;
 
 		spi_naudio: out std_logic;
 		spi_aclk: out std_logic;
@@ -1178,10 +1366,10 @@ begin
 	nbussel_p: process(reset, memclk)
 	begin
 		if (reset = '1') then
-			niosel <= '1';
+			niosel_q <= '1';
 			nmemsel <= '1';
 		elsif (falling_edge(memclk)) then
-			niosel <= niosel_int
+			niosel_q <= niosel_int
 					or i2c_sel	-- built-in, not shown on the bus
 					or wait_bus; 
 			nmemsel <= nmemsel_int
@@ -1212,6 +1400,8 @@ begin
 		end if;
 	end process;
 	
+	niosel <= niosel_q;
+
 	-- external selects are inverted
 	-- Note: this includes the built-in I2C master (i2c_sel). Its CPU cycles keep
 	-- the 1 MHz timing of a CS/A bus cycle (is_bus) at any CPU speed, but /IOSEL
@@ -1462,10 +1652,13 @@ begin
 	vx_p: process(q50m)
 	begin
 		if (rising_edge(q50m)) then
-			vx_wr <= vwr_slot or gdp_slot_w;
+			vx_wr <= vwr_slot or gdp_slot_w or hal_slot;
 			if (vwr_slot = '1') then
 				vx_data <= vwr_data;
 				vx_addr <= vwr_addr;
+			elsif (hal_slot = '1') then
+				vx_data <= hal_data;
+				vx_addr <= hal_addr;
 			elsif (vrd_slot = '1') then
 				vx_data <= gdp_data;
 				vx_addr <= vrd_addr;
@@ -1699,7 +1892,8 @@ begin
 	viccy: Video
 	generic map (
 		NUM_SPRITES => NUM_SPRITES,
-		HAS_GDP => HAS_GDP
+		HAS_GDP => HAS_GDP,
+		HAL_BLOCK => HAL_BASE(15 downto 13)
 	)
 	port map (
 		va_out,
@@ -1714,6 +1908,7 @@ begin
 		vis_enable,
 		vis_80_in,
 		vgraphic,
+		hal_en,
 		vid_sel,
 		ca_in(6 downto 0),
 		rwb_in,
@@ -1754,6 +1949,42 @@ begin
 	-- in between. At 1-4 MHz, vreq_cpu is only set when the CPU needs its slot.
 	--
 	-- The registers of the chip are also at $AF70-$AF7F, see the HSG card below.
+
+	------------------------------------------------------
+	-- HAL PCG-6500 programmable character generator, see HalPcg.vhd.
+	-- Watches the CPU writes to the user port VIA (the real one is on the PET
+	-- board), and writes the characters into the copy of the character set at
+	-- HAL_BASE. Its video RAM writes use the path of the drawing engine (vx_p),
+	-- with the lowest priority before the CPU: not while the drawing engine
+	-- wants the slot, and never between its read and write back (gdp_lock).
+
+	hal_via_wr <= '1' when reg_iosel = '1' and ca_in(7 downto 4) = x"4" and rwb_in = '0'
+			else '0';
+
+	hal_vgrant <= hal_req and not(vreq_ipl) and not(vreq_video) and not(ext_vgrant) and not(vreq_dac)
+			and not(gdp_vgrant) and not(gdp_lock) and not(vreq_cpu and wait_ram);
+
+	hal_c: HalPcg
+	generic map (
+		BASE => HAL_BASE,
+		EXT_PA => USERPORT_VIA = 1
+	)
+	port map (
+		phi2 => phi2_reg,
+		en => hal_en,
+		via_wr => hal_via_wr,
+		regsel => ca_in(3 downto 0),
+		din => D,
+		pa_in => uvia_pa,
+		qclk => q50m,
+		slot_ce => cp10,
+		grant => hal_vgrant,
+		req => hal_req,
+		wr => hal_slot,
+		addr => hal_addr,
+		data => hal_data,
+		reset => reset
+	);
 
 	gdp_g: if HAS_GDP = '1' generate
 
@@ -1857,6 +2088,7 @@ begin
 	begin
 		if (reset = '1') then
 			hsg_en <= '0';
+			hal_en <= '0';
 			hsg_epage <= '0';
 			hsg_xor <= '0';
 			hsg_disp <= '0';
@@ -1865,6 +2097,7 @@ begin
 			if (sel0 = '1' and rwb_in = '0' and reg_bank_sel = x"fc" and ca_in(3 downto 0) = x"1") then
 				-- also resets the mode register, so the display is back to normal
 				hsg_en <= D(0) and HAS_GDP;
+				hal_en <= D(1) and HAS_GDP;
 				hsg_epage <= '0';
 				hsg_xor <= '0';
 				hsg_disp <= '0';
@@ -1881,7 +2114,12 @@ begin
 	------------------------------------------------------
 	-- DAC interface
 
-	dac_comp: DAC
+	-- DMA sound ($e830-$e83f). The instance name is used in the .ucf files
+	snd_dma: AudioDma
+	generic map (
+		FS_HZ  => 48000,	-- as the mixer
+		INTERP => AUDIO_INTERP = 1
+	)
 	port map (
 		phi2_reg,
 		dac_sel,
@@ -1899,15 +2137,184 @@ begin
 		dac_dma_ack,
 		dac_dma_addr,
 
-		spi_naudio,
-		spi_aclk,
-		spi_amosi,
-		nldac_int,
+		mix_stb,	-- the mixer has taken the samples
+
+		snd_dma_l,
+		snd_dma_r,
 
 		reset
 	);
-	
-	nldac <= nldac_int;
+
+	------------------------------------------------------
+	-- shadow copy of the user port VIA (USERPORT_VIA = 1)
+	--
+	-- The real VIA is on the PET board on the CS/A bus (cbmio/petio, the same
+	-- via6522.vhd). The copy here is clocked with the same bus phi2 (cphi2) and
+	-- sees the same accesses: /IOSEL as on the bus (niosel_q), $x840-$x84f,
+	-- reads and writes (reads matter: they start the shift register and clear
+	-- flags). So its registers, timers and shift register run in step with the
+	-- real chip, and its outputs are the levels on the real pins, as far as the
+	-- VIA itself drives them: port A for the HAL emulation, CB2 for the sound.
+	--
+	-- Not seen: accesses of another bus master, and the inputs of the real
+	-- chip (port B, CA1, CB1 from outside). Inputs are high here, as with the
+	-- pull-ups; this only matters for an external shift clock on CB1 or for
+	-- timer 2 counting PB6 pulses, which programs do not use for sound.
+
+	uvia_g: if USERPORT_VIA = 1 generate
+
+		uvia_sel <= '1' when niosel_q = '0' and ca_in(11 downto 4) = x"84" else '0';
+		uvia_wen <= uvia_sel and not(rwb_in);
+		uvia_ren <= uvia_sel and rwb_in;
+
+		-- The CPU cycle (address, data, /IOSEL) ends 2 qclk after the bus phi2
+		-- goes low (cshort), so one qclk later is still inside it
+		uvia_phi2_p: process(q50m)
+		begin
+			if (falling_edge(q50m)) then
+				uvia_phi2 <= cphi2_int;
+			end if;
+		end process;
+
+		uvia_c: via6522
+		port map (
+			phi2 => uvia_phi2,
+			reset => reset,
+			addr => ca_in(3 downto 0),
+			wen => uvia_wen,
+			ren => uvia_ren,
+			data_in => D,
+			data_out => open,
+			port_a_o => uvia_pa_o,
+			port_a_t => uvia_pa_t,
+			port_a_i => uvia_pa,
+			port_b_o => open,
+			port_b_t => open,
+			port_b_i => (others => '1'),
+			ca1_i => '1',
+			ca2_o => open,
+			ca2_i => '1',
+			ca2_t => open,
+			cb1_o => uvia_cb1_o,
+			cb1_i => uvia_cb1,
+			cb1_t => uvia_cb1_t,
+			cb2_o => uvia_cb2_o,
+			cb2_i => uvia_cb2,
+			cb2_t => uvia_cb2_t,
+			irq => open
+		);
+
+		-- pin levels: driven by the VIA, or high (pull-up)
+		uvia_pa <= uvia_pa_o or not(uvia_pa_t);
+		uvia_cb1 <= uvia_cb1_o or not(uvia_cb1_t);
+		uvia_cb2 <= uvia_cb2_o or not(uvia_cb2_t);
+
+		-- PET beeper: CB2 as a sound source, see AudioBeep.vhd
+		snd_beep_c: AudioBeep
+		generic map (
+			PERIOD => 1125,		-- 54 MHz / 48 kHz
+			AMPL => 16384
+		)
+		port map (
+			qclk => q50m,
+			cb2 => uvia_cb2,
+			tick => mix_stb,
+			beep => snd_beep,
+			reset => reset
+		);
+	end generate;
+
+	no_uvia_g: if USERPORT_VIA /= 1 generate
+		uvia_pa <= (others => '1');
+		snd_beep <= (others => '0');
+	end generate;
+
+	-- future sound sources
+	snd_sid_l <= (others => '0');
+	snd_sid_r <= (others => '0');
+
+	-- mixer, with its volume registers in register bank $fa ($e801-$e80f)
+	mix_sel <= '1' when sel0 = '1' and reg_bank_sel = x"fa" else '0';
+
+	snd_mix: AudioMixer
+	generic map (
+		CLK_HZ   => 54000000,	-- q50m
+		FS_HZ    => 48000,
+		OUT_TYPE => AUDIO_DAC
+	)
+	port map (
+		phi2_reg,
+		mix_sel,
+		rwb_in,
+		ca_in(3 downto 0),
+		cd_in,
+		mix_dout,
+
+		q50m,
+
+		snd_dma_l,
+		snd_dma_r,
+		snd_beep,
+		snd_sid_l,
+		snd_sid_r,
+
+		mix_l,
+		mix_r,
+		mix_stb,
+
+		reset
+	);
+
+	-- mix_l / mix_r / mix_stb is the sound output (48 kHz); it can also go
+	-- to HDMI. The output stage for the DAC chip on the board:
+
+	snd_out_8: if AUDIO_DAC = 0 generate
+		snd_out: AudioOutMCP48
+		generic map (
+			BITS    => 8,		-- MCP4802
+			DITHER  => true,
+			SCK_DIV => 8,
+			DROOP   => AUDIO_DROOP,
+			SOFT_START => AUDIO_SOFT = 1
+		)
+		port map (
+			q50m,
+			mix_l,
+			mix_r,
+			mix_stb,
+			spi_naudio,
+			spi_aclk,
+			spi_amosi,
+			nldac,
+			reset
+		);
+	end generate;
+
+	snd_out_12: if AUDIO_DAC = 1 generate
+		snd_out: AudioOutMCP48
+		generic map (
+			BITS    => 12,		-- MCP4822
+			DITHER  => true,
+			SCK_DIV => 8,
+			DROOP   => AUDIO_DROOP,
+			SOFT_START => AUDIO_SOFT = 1
+		)
+		port map (
+			q50m,
+			mix_l,
+			mix_r,
+			mix_stb,
+			spi_naudio,
+			spi_aclk,
+			spi_amosi,
+			nldac,
+			reset
+		);
+	end generate;
+
+	-- AUDIO_DAC = 2: I2S output stage (e.g. PCM5102A) with the same inputs
+	-- mix_l, mix_r, mix_stb; /CS = LRCK, SCK = BCK, MOSI = DIN, /LDAC = SCK
+	-- (system clock) or unused. Not there yet.
 	
 	------------------------------------------------------
 	-- I2C master at $e80c-$e80f (only when register bank select = $ff), and
@@ -2109,9 +2516,10 @@ begin
 			ext_ctl <= (others => '0');
 		elsif (falling_edge(phi2_reg) and sel0='1' and rwb_in='0') then
 			if (ca_in(3 downto 0) = x"0") then
-				-- register bank select: only $e8, $00, $fd, $fe, $ff are valid values,
-				-- $fb on boards with HAS_EXT_BUS, and $fc with HAS_GDP (see hsg_p)
-				if (D = x"e8" or D = x"00" or D = x"fd" or D = x"fe" or D = x"ff"
+				-- register bank select: only $e8, $00, $fa, $fd, $fe, $ff are valid values,
+				-- $fb on boards with HAS_EXT_BUS, and $fc with HAS_GDP (see hsg_p).
+				-- $fa is the audio mixer (see snd_mix)
+				if (D = x"e8" or D = x"00" or D = x"fa" or D = x"fd" or D = x"fe" or D = x"ff"
 						or (D = x"fb" and HAS_EXT_BUS = '1')
 						or (D = x"fc" and HAS_GDP = '1')) then
 					reg_bank_sel <= D;
@@ -2198,7 +2606,7 @@ begin
 		wp_rom9, wp_roma, wp_romb, wp_rompet, lowbank, hibank, mode,
 		bus_window_9, bus_window_c, bus_win_9_is_io, bus_win_c_is_io,
 		vidblock, page9_map, hdmi_on, vsize, hpd_s, --, pageA_map
-		ext_size, ext_start, ext_base, ext_ctl, hsg_en, id_q
+		ext_size, ext_start, ext_base, ext_ctl, hsg_en, id_q, mix_dout
 	)
 	begin
 
@@ -2278,7 +2686,11 @@ begin
 					s0_d <= x"fc";
 				elsif (ca_in(3 downto 0) = x"1") then
 					s0_d(0) <= hsg_en;		-- HSG card
+					s0_d(1) <= hal_en;		-- HAL PCG-6500
 				end if;
+			elsif (reg_bank_sel = x"fa") then
+				-- Bank $fa: audio mixer
+				s0_d <= mix_dout;
 			elsif (reg_bank_sel = x"00") then
 				-- Bank $00: $e800 = $00; $e801-$e80f = hardware info
 				case (ca_in(3 downto 0)) is
@@ -2323,6 +2735,8 @@ begin
 				elsif (vreq_dac = '1') then
 					VA_select <= VRA_DAC;
 				elsif (gdp_vgrant = '1') then
+					VA_select <= VRA_EXT;
+				elsif (hal_vgrant = '1') then
 					VA_select <= VRA_EXT;
 				elsif (vreq_cpu = '1') then
 					-- potential CPU access (depending on vramsel)

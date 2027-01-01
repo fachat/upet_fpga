@@ -15,7 +15,10 @@ VHDL_SRC = \
 	$(ROOT)/vhdl/SpriteEngine.vhd \
 	$(ROOT)/vhdl/palette_bram.vhd \
 	$(ROOT)/vhdl/VideoColorVGA.vhd \
-	$(ROOT)/vhdl/DAC.vhd \
+	$(ROOT)/vhdl/AudioDma.vhd \
+	$(ROOT)/vhdl/AudioMixer.vhd \
+	$(ROOT)/vhdl/AudioOutMCP48.vhd \
+	$(ROOT)/vhdl/HalPcg.vhd \
 	$(ROOT)/vhdl/EF936xFont.vhd \
 	$(ROOT)/vhdl/EF936x.vhd \
 	$(ROOT)/vhdl/SPI.vhd \

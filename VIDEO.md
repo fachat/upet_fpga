@@ -530,6 +530,49 @@ VIA CA2 output pin as on the PET.
                 |    |	      r28.7/6/5 -> 000, VIA CA2=0
                 +----+ $080000
         
+The boot code loads the character sets to block 0 ($080000), and a copy to block 1 ($082000) for the
+HAL PCG-6500 emulation (below).
+
+#### HAL PCG-6500
+
+The PCG-6500 (HAL Laboratory) was a programmable character generator for the PET 2001: it replaces screen
+codes $40-$7F of the lower/upper case set (VIA CA2 = 1) with 64 characters in RAM, loaded through the user port.
+`HalPcg.vhd` emulates it. It is switched on with bit 1 of $e801 in register bank $fc (README.md,
+"Hardware extensions"). While it is on:
+
+- The FPGA watches the CPU writes to the VIA at $e840 (the real chip on the PET board): port A output
+  register ($e841, $e84f) and data direction register ($e843). The pin levels are ORA where DDRA is 1, and
+  high where it is 0 (inputs; the card has TTL inputs). Reads and the other registers are ignored.
+  On the Ultra-CPU 3.0A and 3.1A (`USERPORT_VIA=1`), port A comes instead from the shadow copy of the VIA
+  that also makes the PET beeper sound (see DAC.md, "PET beeper"); its pins are sampled with the main
+  clock (`EXT_PA` in HalPcg.vhd).
+- User port protocol (from the card's manual and schematic, see docs/hal.png and docs/pcg6500.pdf):
+
+  | PA7 | PA6 | PA5 | function |
+  |---|---|---|---|
+  | 1 | 1 | x | PA0-3 -> data bits 4-7 |
+  | 1 | 0 | x | PA0-3 -> data bits 0-3 |
+  | 0 | 1 | x | PA0-3 -> address bits 5-8 |
+  | x | x | 0 -> 1 | write: address bits 0-3 from PA0-3, bit 4 from PA4 |
+
+  The latches (74LS75 on the card) keep their value until they are selected again. Address = 8 * (code - $40)
+  + line, code $40-$7F, line 0-7. Bit 7 is the leftmost pixel.
+- Each byte is written into the copy in block 1, at $083000 + code * 16 + line, and inverted at code + $80
+  (the Ultra-PET character set has the reverse characters as their own characters; the PET inverts the ROM
+  output). These are two video RAM writes, through the write path of the drawing engine (`vx_p` in Top.vhd),
+  with the lowest priority before the CPU, and not between a read and write back of the drawing engine.
+- The video controller takes the character data from block 1 instead of the block in r28 bits 7-5
+  (`HAL_BLOCK` / `hal_on` in VideoColorVGA.vhd).
+
+The block is set with `HAL_BASE` in Top.vhd. It may move in future versions, together with the boot code; a
+program that uses the card only through the user port does not notice.
+
+Differences to the card: bytes are only taken while the emulation is on; lines 8-15 of each 16 byte character
+keep the values of the copy; the card's own sound output (CB2 to a speaker) is not part of it (on the
+Ultra-CPU 3.0A/3.1A, CB2 goes into the audio mixer anyway). As on the card,
+switching the data direction register to inputs while PA5 is low makes a rising edge on PA5 (the pins go high),
+and writes a byte. Simulation: sim/hal/run_isim.sh (both ways of getting port A).
+
 ### Sprites
 
 The Sprites feature has been inspired by the VIC-II sprites.

@@ -30,6 +30,12 @@ entity ShellUltraHdmi is
 	Generic (
 		NUM_SPRITES:  integer := 8;
 		HAS_GDP:      std_logic := '1';
+		-- audio output stage (DAC chip, options), see AUDIO_DAC in Top.vhd
+		AUDIO_DAC:    integer := 0;
+		AUDIO_DROOP:  integer := 0;
+		AUDIO_SOFT:   integer := 0;
+		AUDIO_INTERP: integer := 0;
+		USERPORT_VIA: integer := 0;
 		-- board identification, see "Hardware detection" in README.md. Set by the
 		-- ISE project ("Generics, Parameters"), the defaults are only a fallback
 		HWID_L:       std_logic_vector(7 downto 0) := x"12";
@@ -180,6 +186,11 @@ architecture Behavioral of ShellUltraHdmi is
 		Generic (
 			NUM_SPRITES:  integer := 8;
 			HAS_GDP:      std_logic := '1';
+			AUDIO_DAC:    integer := 0;
+			AUDIO_DROOP:  integer := 0;
+			AUDIO_SOFT:   integer := 0;
+			AUDIO_INTERP: integer := 0;
+			USERPORT_VIA: integer := 0;
 			HWID_L:       std_logic_vector(7 downto 0);
 			HWID_H:       std_logic_vector(7 downto 0);
 			HW_VERSION:   std_logic_vector(7 downto 0);
@@ -418,6 +429,11 @@ begin
 	generic map (
 		NUM_SPRITES  => NUM_SPRITES,
 		HAS_GDP      => HAS_GDP,
+		AUDIO_DAC    => AUDIO_DAC,
+		AUDIO_DROOP  => AUDIO_DROOP,
+		AUDIO_SOFT   => AUDIO_SOFT,
+		AUDIO_INTERP => AUDIO_INTERP,
+		USERPORT_VIA => USERPORT_VIA,
 		HWID_L       => HWID_L,
 		HWID_H       => HWID_H,
 		HW_VERSION   => HW_VERSION,

@@ -1,6 +1,8 @@
 #!/bin/bash
 
-. /opt/Xilinx/14.7/ISE_DS/settings64.sh
+# pass the install path: without an argument, the sourced script sees
+# this script's own arguments (e.g. -f) and takes them as the path
+. /opt/Xilinx/14.7/ISE_DS/settings64.sh /opt/Xilinx/14.7/ISE_DS
 
 # Each run of a .tcl script is a full build, as the build date is part of the
 # design. So only run it when one of its files is newer than the .bit file.

@@ -368,6 +368,7 @@ architecture Behavioral of Video is
 
 	signal is_double_int: std_logic;
 	signal interlace_int: std_logic;
+	signal sprite_double: std_logic;
 
 	-- sprite engine interface signals
 	signal sprite_ison: std_logic_vector(15 downto 0);
@@ -927,7 +928,7 @@ begin
 		x_addr        => x_addr,
 		y_addr        => y_addr_d,
 		col_bg0       => col_bg0,
-		is_double     => is_double_int,
+		is_double     => sprite_double,
 		is_80         => is_80,
 		is_tv         => mode_tv,
 		is_shift40    => is_shift40,
@@ -1624,6 +1625,10 @@ begin
 
 	is_double_int <= mode_tv or (mode_double and not(ext_on)) or (ext_on and not(ext_256));
 	interlace_int <= mode_interlace or mode_tv or ext_on;
+	-- Scale of the sprite Y coordinate registers. This is what is set in r8.0/1 only.
+	-- TV timing must not be included here (as it is in the two signals above), or
+	-- the Y coordinates would be halved with it.
+	sprite_double <= mode_double and mode_interlace;
 
 	crtc_rs_int(1 downto 0) <= crtc_rs(1 downto 0);
 	crtc_rs_int(6 downto 2) <= crtc_rs(6 downto 2) when mode_regmap_int = '1' 
@@ -2091,8 +2096,16 @@ begin
 					when x"1d" => 	-- R29
 						vd_out(4 downto 0) <= uline_scan;
 					when x"1e" => 	-- R30
-						vd_out <= y_addr(7 downto 0);
-						y_addr_latch(9 downto 8) <= y_addr(9 downto 8);
+						-- With TV timing, y_addr counts the lines of a field. Return twice
+						-- the value, so it has the same scale as the raster match value,
+						-- and as r30/r31 have without TV timing.
+						if (mode_tv = '1') then
+							vd_out <= y_addr(6 downto 0) & '0';
+							y_addr_latch(9 downto 8) <= y_addr(8 downto 7);
+						else
+							vd_out <= y_addr(7 downto 0);
+							y_addr_latch(9 downto 8) <= y_addr(9 downto 8);
+						end if;
 					when x"1f" =>	-- R31
 						vd_out(1 downto 0) <= y_addr_latch(9 downto 8);
 					when x"20" =>	-- R32 (was R39)

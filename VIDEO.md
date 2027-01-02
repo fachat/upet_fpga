@@ -97,6 +97,7 @@ The following are the internal Viccy registers:
 - r31: RLINE_H: read: rasterline counter high (bits 8-9); write: rasterline match value
   - note: without interlace (r8.1 = 0), bit 0 of the match value is ignored, and the match is at the odd rasterline of the pair: both 80 and 81 match at rasterline 81. With interlace, the match is at the exact rasterline. With TV timing (r8.5), bit 0 is ignored too
   - note: the counter starts above the visible area. The first visible rasterline is 18 of 625 at 50 Hz, and 44 of 525 at 60 Hz
+  - note: with TV timing, the counter has the same range, but goes up by two with each displayed line, and bit 0 always reads as 0. So wait until a rasterline is reached or passed, not for an exact value. FPGA builds from before the end of December 2026 return half the value with TV timing (while the match value is not halved)
 
 - r32: CTRL: control register
   - bit 0: attribute enable (VDC)
@@ -166,6 +167,10 @@ Sprite registers (subject to change):
 - r46: SPRT_MCOL1: sprite multicolor 0 (VIC-II)
 - r47: SPRT_MCOL2: sprite multicolor 1 (VIC-II)
 
+- r48: SPRT_BRDR2: sprite-border collision (reserved, sprites 8-15)
+- r49: SPRT_SPRT2: sprite-sprite collision (VIC-II) (reserved, sprites 8-15)
+- r50: SPRT_RSTR2: sprite-data collision (VIC-II) (reserved, sprites 8-15)
+
 - r63: REGWIN_SEL: register window selector for r64-r95
   - reset value: 0
   - valid values:
@@ -234,6 +239,9 @@ Palette registers:
 - when r63=0:
   - r64-r79: normal palette entries 0-15
   - r80-r95: alternate palette entries 0-15
+
+- when r64=1,2,3:
+  - reserved for larger palette entries, e.g. going to 24 bit colour depth in HDMI builds. Plan is to auto-set them when writing the r63=0 registers to keep compatibility.
 
 The sprite count is selected by a generic passed from the shell/top-level VHDL into the Video block. In 8-sprite builds, only register windows 0, 4, and 6 are valid. In 16-sprite builds, window 5 is additionally enabled, sprite colour window 6 expands to r79, and the sprite pointer table grows from the top 8 bytes of the selected page to the top 16 bytes.
 
@@ -621,6 +629,8 @@ In 80 column mode the X coordinate counts single VGA pixels. This can also be ac
 In 25 (character) row mode, the screen shows 200 raster lines on top of 400 VGA raster lines. The raster lines "in between" are either not shown (dark) or show the same line again depending on r8.0/1. Therefore the Y coordinate also only counts in increments of two VGA rasterlines. In 50 row mode (r8.0/1 = "11"), 400 real rasterlines are shown with separate data - so the sprite Y coordinate also counts single VGA raster lines. This can also be achieved in 25 row mode by setting the "fine resolution" bit 6 in the control register 3.
 
 The mode at the time a coordinate register is written determines how it is counted. Changing the mode afterwards does not move the sprite, but the register reads back differently.
+
+TV timing (r8.5) does not change how the coordinates are counted. FPGA builds from before the end of December 2026 always count single rasterlines for Y with TV timing, so there the sprites are at half the height, unless the "fine resolution" bit is set or r8.0/1 = "11".
 
 The size of a sprite pixel does not depend on the 80 column or double resolution modes: it is two VGA pixels wide (one with the "fine resolution" bit set) and always two rasterlines high, each doubled by the X- and Y-expand bits.
 

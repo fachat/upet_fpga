@@ -5,7 +5,7 @@
 
 for i in ultracpu14a ultracpu20a ultracpu21a ultracpu30a ultracpu31a \
 	ultipet12a ultipet13a ultipet13ahdmi \
-	micropet30b micropet31a; do
+	micropet30b micropet30bp micropet31a; do
 
 	echo "DIR: $i"
 	ls $i/*.bit 

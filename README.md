@@ -157,6 +157,7 @@ version (low nibble of HW_MAJOR). The revision letter is therefore not in the re
 | Project | HWID | HW_MAJOR | HW_MINOR | Readable string (without build date) |
 |---|---|---|---|---|
 | micropet30b | $af01 | $30 | $01 | MICROPET 3.0B |
+| micropet30bp | $af01 | $30 | $01 | MICROPET 3.0BP (P = PLL, for boards with a 70 MHz oscillator) |
 | micropet31a | $af01 | $31 | $01 | MICROPET 3.1A |
 | ultracpu14a | $af11 | $14 | $01 | ULTRACPU 1.4A |
 | ultracpu20a | $af11 | $20 | $01 | ULTRACPU 2.0A |
@@ -713,6 +714,7 @@ The code contains three modules:
 - cbmio/petio/pca9665_master.vhd: I2C module, from the cbmio repository (get it with "make clone"; only used for the Ultra-CPU 3.0A and 3.1A)
 - tca9548a.vhd: I2C switch, only used for the Ultra-CPU 3.0A and 3.1A
 - ShellUltra.vhd: outermost module for the Ultra-CPU and Ulti-PET
+- ShellMPet30bp.vhd, Clock70to54.vhd: outermost module for a Micro-PET 3.0A/3.0B that still has the original 70 MHz oscillator, and the two PLLs that make the 54 MHz system clock from it
 - ShellUCPU30a.vhd, ShellUCPU31a.vhd: outermost modules for the Ultra-CPU 3.0A and 3.1A
 - ShellUPet.vhd: outermost module for the Micro-PET
 

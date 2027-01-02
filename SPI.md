@@ -32,6 +32,7 @@ older versions, is now the high 32k bank register, see [README.md](README.md).)
 
 - $e809 (59401): data register (read/write)
   - Read: Bit 0-7: read the current state of the shift register, and trigger reading a new byte from SPI
+    (MOSI is held high during a transfer started by a read, see below)
   - Write: Bit 0-7: write to the transmit data register, and start shifting it out (waiting for a previous byte to finish if needed)
 
 - $e80a (59402): data register (peek)
@@ -66,3 +67,26 @@ glitches, and handshakes across the two clocks).
 Now all of the SPI logic runs on memclk. In slow mode, the shift register only advances on one
 memclk edge per clk1m period (clock enable), and the busy bit includes a requested read.
 The test bench in `sim/spi` checks both access methods with both clocks.
+
+## MOSI during reads
+
+A transfer that is started by reading the data register ($e809) keeps MOSI high, i.e. it sends $ff.
+A transfer that is started by writing the data register sends the byte written, as before.
+
+Up to December 2026, a transfer started by a read sent out what was in the shift register, which is
+the byte received before. So everything the boot code loaded from the flash was sent out on MOSI
+again.
+
+This is a problem for the SD-Card. After power up the card is in SD mode, and only a CMD0 with its
+select line low switches it to SPI mode. In SD mode it does not use its select line, but looks at
+all the traffic on the clock and MOSI lines, even if that is for another device. Some parts of the
+boot image look like SD commands with a valid CRC (about 10, depending on the ROM version). At least
+one card got stuck from this. It did not work after power up or after a reset, and even repeated
+CMD0s did not recover it. It only worked after it was unplugged and plugged in again.
+
+Notes:
+
+- The card still sees the bytes that are written to the other devices, like the read commands for
+  the flash, until it is in SPI mode.
+- MOSI is low while the FPGA itself loads the first block from the flash (IPL).
+- The test bench in `sim/spi` checks that MOSI stays high in transfers started by a read.
